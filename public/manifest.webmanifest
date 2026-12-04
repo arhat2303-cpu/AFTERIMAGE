@@ -1,0 +1,17 @@
+{
+  "name": "AFTERIMAGE — A GlitchWorks Original",
+  "short_name": "AFTERIMAGE",
+  "description": "60 Seconds. Infinite Selves. 3D time-loop puzzle, automation, and strategy game.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#080C18",
+  "theme_color": "#080C18",
+  "icons": [
+    {
+      "src": "/icons/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

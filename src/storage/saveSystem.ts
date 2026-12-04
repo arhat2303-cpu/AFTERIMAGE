@@ -1,0 +1,551 @@
+import { ACHIEVEMENTS, type AchievementDef } from '@/data/achievements';
+import { COSMETIC_ITEMS, getCosmeticById } from '@/data/cosmetics';
+import { SAVE_SCHEMA_VERSION } from '@/game/core/constants';
+import type {
+  GraphicsPreset,
+  KeyBindings,
+  LocalLeaderboardEntry,
+  SaveData,
+  SettingsData,
+} from '@/game/core/types';
+import { clamp } from '@/utils/math';
+
+export const SAVE_STORAGE_KEY = 'afterimage_save_v1';
+export const SETTINGS_STORAGE_KEY = 'afterimage_settings_v1';
+
+export const DEFAULT_KEY_BINDINGS: KeyBindings = {
+  forward: 'KeyW',
+  backward: 'KeyS',
+  left: 'KeyA',
+  right: 'KeyD',
+  jump: 'Space',
+  sprint: 'ShiftLeft',
+  interact: 'KeyE',
+  grab: 'KeyF',
+  timeline: 'KeyQ',
+  reset: 'KeyR',
+  discard: 'KeyT',
+  objectives: 'Tab',
+  mute: 'KeyM',
+};
+
+export function createDefaultSettings(): SettingsData {
+  return {
+    graphicsPreset: 'high',
+    resolutionScale: 1.0,
+    shadows: true,
+    particleDensity: 0.85,
+    fpsLimit: 0,
+    masterVolume: 0.72,
+    musicVolume: 0.45,
+    sfxVolume: 0.8,
+    muted: false,
+    cameraSensitivity: 1.0,
+    touchSensitivity: 1.1,
+    cameraZoom: 9.2,
+    afterimageOpacity: 0.68,
+    controlOpacity: 0.78,
+    joystickSize: 1.0,
+    alwaysShowTouchControls: false,
+    reducedMotion: false,
+    reducedFlashing: false,
+    instantReset: false,
+    colorIndependentIndicators: true,
+    subtitles: true,
+    showFps: false,
+    keyBindings: { ...DEFAULT_KEY_BINDINGS },
+  };
+}
+
+export function applyGraphicsPreset(
+  current: SettingsData,
+  preset: GraphicsPreset
+): SettingsData {
+  switch (preset) {
+    case 'low':
+      return {
+        ...current,
+        graphicsPreset: 'low',
+        resolutionScale: 0.75,
+        shadows: false,
+        particleDensity: 0.25,
+      };
+    case 'medium':
+      return {
+        ...current,
+        graphicsPreset: 'medium',
+        resolutionScale: 0.9,
+        shadows: true,
+        particleDensity: 0.55,
+      };
+    case 'high':
+      return {
+        ...current,
+        graphicsPreset: 'high',
+        resolutionScale: 1.0,
+        shadows: true,
+        particleDensity: 0.85,
+      };
+    case 'ultra':
+      return {
+        ...current,
+        graphicsPreset: 'ultra',
+        resolutionScale: 1.25,
+        shadows: true,
+        particleDensity: 1.0,
+      };
+  }
+}
+
+export function createDefaultSaveData(): SaveData {
+  const starterOwned = COSMETIC_ITEMS.filter((c) => c.price === 0).map((c) => c.id);
+  return {
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    seenCinematic: false,
+    glitchCoins: 100, // Friendly starter balance so players can explore the free shop early
+    xp: 0,
+    levelProgress: {},
+    ownedCosmetics: starterOwned,
+    equipped: {
+      skinId: 'skin_original',
+      afterimagePaletteId: 'pal_spectrum',
+      trailId: 'trail_ribbon',
+      resetEffectId: 'reset_cyan',
+      materializeId: 'mat_scan',
+      badgeId: 'badge_echo',
+      titleId: 'title_subject',
+    },
+    unlockedAchievements: {},
+    leaderboard: [],
+    stats: {
+      totalLoops: 0,
+      totalAfterimagesCreated: 0,
+      totalResets: 0,
+      totalDiscards: 0,
+      totalSwitchesFlipped: 0,
+      totalItemsGrabbed: 0,
+      totalStructuresBuilt: 0,
+      totalLevelsCompleted: 0,
+      totalDailyCompleted: 0,
+      dailyStreak: 0,
+      lastDailyDate: null,
+      totalConflictsTriggered: 0,
+      totalTimelineEdits: 0,
+      totalCustomLevelsSaved: 0,
+      totalReplaysWatched: 0,
+      bestInfiniteTier: 1,
+      bestInfiniteDeliveries: 0,
+      terminalsDiscovered: [],
+      paradoxCleared: [],
+    },
+    dailyCompletedDates: [],
+    lastPlayedLevelId: 'lvl_01_first_echo',
+    updatedAt: Date.now(),
+  };
+}
+
+export function sanitizeSaveData(raw: unknown): SaveData {
+  const defaults = createDefaultSaveData();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return defaults;
+  }
+  const o = raw as Partial<SaveData>;
+
+  const validCoin =
+    typeof o.glitchCoins === 'number' && Number.isFinite(o.glitchCoins) && o.glitchCoins >= 0
+      ? Math.floor(o.glitchCoins)
+      : defaults.glitchCoins;
+  const validXp =
+    typeof o.xp === 'number' && Number.isFinite(o.xp) && o.xp >= 0
+      ? Math.floor(o.xp)
+      : defaults.xp;
+
+  const validIds = new Set(COSMETIC_ITEMS.map((c) => c.id));
+  const owned = new Set<string>(defaults.ownedCosmetics);
+  if (Array.isArray(o.ownedCosmetics)) {
+    for (const id of o.ownedCosmetics) {
+      if (typeof id === 'string' && validIds.has(id)) owned.add(id);
+    }
+  }
+
+  const eq = o.equipped && typeof o.equipped === 'object' ? o.equipped : defaults.equipped;
+  const equipped = {
+    skinId: owned.has(eq.skinId) ? eq.skinId : defaults.equipped.skinId,
+    afterimagePaletteId: owned.has(eq.afterimagePaletteId)
+      ? eq.afterimagePaletteId
+      : defaults.equipped.afterimagePaletteId,
+    trailId: owned.has(eq.trailId) ? eq.trailId : defaults.equipped.trailId,
+    resetEffectId: owned.has(eq.resetEffectId)
+      ? eq.resetEffectId
+      : defaults.equipped.resetEffectId,
+    materializeId: owned.has(eq.materializeId)
+      ? eq.materializeId
+      : defaults.equipped.materializeId,
+    badgeId: owned.has(eq.badgeId) ? eq.badgeId : defaults.equipped.badgeId,
+    titleId: owned.has(eq.titleId) ? eq.titleId : defaults.equipped.titleId,
+  };
+
+  const levelProgress =
+    o.levelProgress && typeof o.levelProgress === 'object' && !Array.isArray(o.levelProgress)
+      ? o.levelProgress
+      : {};
+
+  const unlockedAchievements: Record<string, number> = {};
+  if (o.unlockedAchievements && typeof o.unlockedAchievements === 'object') {
+    for (const [k, v] of Object.entries(o.unlockedAchievements)) {
+      if (typeof v === 'number' && Number.isFinite(v)) unlockedAchievements[k] = v;
+    }
+  }
+
+  const leaderboard = Array.isArray(o.leaderboard)
+    ? o.leaderboard.filter(
+        (e): e is LocalLeaderboardEntry =>
+          Boolean(e) &&
+          typeof e.levelId === 'string' &&
+          typeof e.timelinesUsed === 'number' &&
+          typeof e.timeSeconds === 'number'
+      ).slice(0, 120)
+    : [];
+
+  const stats = {
+    ...defaults.stats,
+    ...(o.stats && typeof o.stats === 'object' ? o.stats : {}),
+    terminalsDiscovered: Array.isArray(o.stats?.terminalsDiscovered)
+      ? Array.from(new Set(o.stats.terminalsDiscovered.filter((s) => typeof s === 'string')))
+      : [],
+    paradoxCleared: Array.isArray(o.stats?.paradoxCleared)
+      ? Array.from(new Set(o.stats.paradoxCleared.filter((s) => typeof s === 'string')))
+      : [],
+  };
+
+  return {
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    seenCinematic: Boolean(o.seenCinematic),
+    glitchCoins: validCoin,
+    xp: validXp,
+    levelProgress,
+    ownedCosmetics: Array.from(owned),
+    equipped,
+    unlockedAchievements,
+    leaderboard,
+    stats,
+    dailyCompletedDates: Array.isArray(o.dailyCompletedDates)
+      ? Array.from(new Set(o.dailyCompletedDates.filter((d) => typeof d === 'string')))
+      : [],
+    lastPlayedLevelId:
+      typeof o.lastPlayedLevelId === 'string' ? o.lastPlayedLevelId : defaults.lastPlayedLevelId,
+    updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : Date.now(),
+  };
+}
+
+export function sanitizeSettingsData(raw: unknown): SettingsData {
+  const def = createDefaultSettings();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return def;
+  const o = raw as Partial<SettingsData>;
+  return {
+    ...def,
+    ...o,
+    resolutionScale: clamp(Number(o.resolutionScale ?? def.resolutionScale) || 1, 0.5, 1.5),
+    particleDensity: clamp(Number(o.particleDensity ?? def.particleDensity), 0, 1),
+    masterVolume: clamp(Number(o.masterVolume ?? def.masterVolume), 0, 1),
+    musicVolume: clamp(Number(o.musicVolume ?? def.musicVolume), 0, 1),
+    sfxVolume: clamp(Number(o.sfxVolume ?? def.sfxVolume), 0, 1),
+    cameraSensitivity: clamp(Number(o.cameraSensitivity ?? def.cameraSensitivity) || 1, 0.3, 2.5),
+    touchSensitivity: clamp(Number(o.touchSensitivity ?? def.touchSensitivity) || 1, 0.3, 2.5),
+    cameraZoom: clamp(Number(o.cameraZoom ?? def.cameraZoom) || 9.2, 4.5, 14),
+    afterimageOpacity: clamp(Number(o.afterimageOpacity ?? def.afterimageOpacity) || 0.68, 0.2, 1),
+    controlOpacity: clamp(Number(o.controlOpacity ?? def.controlOpacity) || 0.78, 0.25, 1),
+    joystickSize: clamp(Number(o.joystickSize ?? def.joystickSize) || 1, 0.75, 1.35),
+    keyBindings: {
+      ...DEFAULT_KEY_BINDINGS,
+      ...(o.keyBindings && typeof o.keyBindings === 'object' ? o.keyBindings : {}),
+    },
+  };
+}
+
+export function loadSaveFromStorage(storage: Storage | undefined = safeLocalStorage()): SaveData {
+  if (!storage) return createDefaultSaveData();
+  try {
+    const raw = storage.getItem(SAVE_STORAGE_KEY);
+    if (!raw) return createDefaultSaveData();
+    return sanitizeSaveData(JSON.parse(raw));
+  } catch {
+    return createDefaultSaveData();
+  }
+}
+
+export function persistSaveToStorage(
+  save: SaveData,
+  storage: Storage | undefined = safeLocalStorage()
+): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(SAVE_STORAGE_KEY, JSON.stringify({ ...save, updatedAt: Date.now() }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadSettingsFromStorage(
+  storage: Storage | undefined = safeLocalStorage()
+): SettingsData {
+  if (!storage) return createDefaultSettings();
+  try {
+    const raw = storage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return createDefaultSettings();
+    return sanitizeSettingsData(JSON.parse(raw));
+  } catch {
+    return createDefaultSettings();
+  }
+}
+
+export function persistSettingsToStorage(
+  settings: SettingsData,
+  storage: Storage | undefined = safeLocalStorage()
+): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function exportSaveJson(save: SaveData, settings: SettingsData): string {
+  return JSON.stringify(
+    {
+      format: 'afterimage_backup',
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      save,
+      settings,
+    },
+    null,
+    2
+  );
+}
+
+export function importSaveJson(
+  jsonText: string
+): { ok: true; save: SaveData; settings?: SettingsData } | { ok: false; error: string } {
+  if (jsonText.length > 512_000) {
+    return { ok: false, error: 'Backup file exceeds 512 KB limit.' };
+  }
+  try {
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') {
+      return { ok: false, error: 'Invalid backup object.' };
+    }
+    if (parsed.format !== undefined && parsed.format !== 'afterimage_backup') {
+      return { ok: false, error: 'Unsupported backup format.' };
+    }
+    const rawSave = parsed.format === 'afterimage_backup' ? parsed.save : parsed;
+    if (!rawSave || typeof rawSave !== 'object') {
+      return { ok: false, error: 'Backup missing save payload.' };
+    }
+    const save = sanitizeSaveData(rawSave);
+    const settings =
+      parsed.settings && typeof parsed.settings === 'object'
+        ? sanitizeSettingsData(parsed.settings)
+        : undefined;
+    return { ok: true, save, settings };
+  } catch {
+    return { ok: false, error: 'Corrupted or invalid JSON save file.' };
+  }
+}
+
+/**
+ * Pure deterministic currency transaction: purchases a fixed-price cosmetic item.
+ * Prevents duplicate purchases and negative GlitchCoin balances.
+ */
+export function purchaseCosmeticTransaction(
+  save: SaveData,
+  cosmeticId: string
+): { ok: true; nextSave: SaveData } | { ok: false; reason: 'NOT_FOUND' | 'ALREADY_OWNED' | 'INSUFFICIENT_FUNDS' } {
+  const item = COSMETIC_ITEMS.find((c) => c.id === cosmeticId);
+  if (!item) return { ok: false, reason: 'NOT_FOUND' };
+  if (save.ownedCosmetics.includes(item.id)) return { ok: false, reason: 'ALREADY_OWNED' };
+  if (save.glitchCoins < item.price) return { ok: false, reason: 'INSUFFICIENT_FUNDS' };
+
+  return {
+    ok: true,
+    nextSave: {
+      ...save,
+      glitchCoins: save.glitchCoins - item.price,
+      ownedCosmetics: [...save.ownedCosmetics, item.id],
+      updatedAt: Date.now(),
+    },
+  };
+}
+
+export function equipCosmeticItem(save: SaveData, cosmeticId: string): SaveData {
+  if (!save.ownedCosmetics.includes(cosmeticId)) return save;
+  const item = getCosmeticById(cosmeticId);
+  const nextEq = { ...save.equipped };
+  switch (item.category) {
+    case 'skin':
+      nextEq.skinId = item.id;
+      break;
+    case 'afterimagePalette':
+      nextEq.afterimagePaletteId = item.id;
+      break;
+    case 'trail':
+      nextEq.trailId = item.id;
+      break;
+    case 'resetEffect':
+      nextEq.resetEffectId = item.id;
+      break;
+    case 'materialize':
+      nextEq.materializeId = item.id;
+      break;
+    case 'badge':
+      nextEq.badgeId = item.id;
+      break;
+    case 'title':
+      nextEq.titleId = item.id;
+      break;
+  }
+  return { ...save, equipped: nextEq, updatedAt: Date.now() };
+}
+
+export interface AchievementCheckContext {
+  activeAfterimages?: number;
+  justCompleted?: {
+    levelId: string;
+    stars: number;
+    timelinesUsed: number;
+    parTimelines: number;
+    secondsRemaining: number;
+    conflicts: number;
+    mode: string;
+  };
+}
+
+/**
+ * Evaluates all 32 achievements from real gameplay stats & events.
+ * Strictly prevents duplicate unlocks or duplicate coin/XP payouts.
+ */
+export function evaluateAchievements(
+  save: SaveData,
+  ctx: AchievementCheckContext = {}
+): { nextSave: SaveData; newlyUnlocked: AchievementDef[] } {
+  const lp = save.levelProgress;
+  const isDone = (id: string) => Boolean(lp[id]?.completed);
+  const totalStars = Object.values(lp).reduce((sum, r) => sum + (r.stars || 0), 0);
+  const starterCount = COSMETIC_ITEMS.filter((c) => c.price === 0).length;
+  const s = save.stats;
+  const jc = ctx.justCompleted;
+
+  const checks: Record<string, boolean> = {
+    first_echo: s.totalAfterimagesCreated >= 1,
+    better_together: isDone('lvl_01_first_echo'),
+    vault_cleared: isDone('lvl_01_first_echo') && isDone('lvl_02_double_take') && isDone('lvl_03_perfect_timing'),
+    sky_cleared: isDone('lvl_04_the_courier') && isDone('lvl_05_sky_bridge'),
+    assembly_complete: isDone('lvl_06_assembly_line') && isDone('lvl_07_synchronization'),
+    city_builder: isDone('lvl_08_power_grid') && isDone('lvl_09_city_within'),
+    loop_broken: isDone('lvl_10_final_loop'),
+    perfect_sync: Object.values(lp).some((r) => r.stars >= 3) || (jc?.stars ?? 0) >= 3,
+    star_collector_15: totalStars >= 15,
+    star_collector_30: totalStars >= 30,
+    minimalist: Boolean(jc && jc.timelinesUsed <= jc.parTimelines),
+    no_conflict: Boolean(jc && jc.timelinesUsed >= 2 && jc.conflicts === 0),
+    swift_loop: Boolean(jc && jc.secondsRemaining >= 35),
+    clutch_finish: Boolean(jc && jc.secondsRemaining > 0 && jc.secondsRemaining <= 5),
+    trio_team: (ctx.activeAfterimages ?? 0) >= 3,
+    ensemble_six: (ctx.activeAfterimages ?? 0) >= 6,
+    infinite_selves: s.totalAfterimagesCreated >= 25,
+    hundred_loops: s.totalResets >= 50,
+    time_architect: s.totalTimelineEdits >= 1,
+    editor_master: s.totalTimelineEdits >= 10,
+    clean_slate: s.totalDiscards >= 1,
+    paradox_spotted: s.totalConflictsTriggered >= 1,
+    paradox_solver: s.paradoxCleared.length >= 1,
+    daily_pioneer: s.totalDailyCompleted >= 1,
+    factory_tier_2: s.bestInfiniteTier >= 2,
+    speedrunner: Boolean(jc && jc.mode === 'speedrun'),
+    creative_mind: s.totalCustomLevelsSaved >= 1,
+    director_cut: s.totalReplaysWatched >= 1,
+    heavy_lifter: s.totalItemsGrabbed >= 10,
+    master_builder: s.totalStructuresBuilt >= 5,
+    fresh_coat: save.ownedCosmetics.length > starterCount,
+    archivist: s.terminalsDiscovered.length >= 5,
+  };
+
+  const newlyUnlocked: AchievementDef[] = [];
+  let bonusCoins = 0;
+  let bonusXp = 0;
+  const nextUnlocked = { ...save.unlockedAchievements };
+  const now = Date.now();
+
+  for (const def of ACHIEVEMENTS) {
+    if (nextUnlocked[def.id]) continue; // Never grant twice!
+    if (checks[def.id]) {
+      nextUnlocked[def.id] = now;
+      bonusCoins += def.coins;
+      bonusXp += def.xp;
+      newlyUnlocked.push(def);
+    }
+  }
+
+  if (newlyUnlocked.length === 0) {
+    return { nextSave: save, newlyUnlocked: [] };
+  }
+
+  return {
+    newlyUnlocked,
+    nextSave: {
+      ...save,
+      glitchCoins: save.glitchCoins + bonusCoins,
+      xp: save.xp + bonusXp,
+      unlockedAchievements: nextUnlocked,
+      updatedAt: now,
+    },
+  };
+}
+
+/**
+ * Optional backend adapter interface for future global leaderboards / cloud saves.
+ * Initial release runs strictly locally with genuine player scores (zero fabricated entries).
+ */
+export interface LeaderboardAdapter {
+  readonly isLocal: boolean;
+  getEntries(levelId?: string): Promise<LocalLeaderboardEntry[]>;
+  submitEntry(entry: LocalLeaderboardEntry): Promise<void>;
+}
+
+export class LocalLeaderboardAdapter implements LeaderboardAdapter {
+  public readonly isLocal = true;
+  private getSave: () => SaveData;
+  private onSave: (next: SaveData) => void;
+
+  constructor(getSave: () => SaveData, onSave: (next: SaveData) => void) {
+    this.getSave = getSave;
+    this.onSave = onSave;
+  }
+
+  async getEntries(levelId?: string): Promise<LocalLeaderboardEntry[]> {
+    const all = this.getSave().leaderboard;
+    const filtered = levelId ? all.filter((e) => e.levelId === levelId) : all;
+    return [...filtered].sort((a, b) => {
+      if (a.timelinesUsed !== b.timelinesUsed) return a.timelinesUsed - b.timelinesUsed;
+      return a.timeSeconds - b.timeSeconds;
+    });
+  }
+
+  async submitEntry(entry: LocalLeaderboardEntry): Promise<void> {
+    const cur = this.getSave();
+    const updated = [entry, ...cur.leaderboard].slice(0, 120);
+    this.onSave({ ...cur, leaderboard: updated, updatedAt: Date.now() });
+  }
+}
+
+function safeLocalStorage(): Storage | undefined {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}

@@ -1,0 +1,352 @@
+import { WORLD_THEMES } from '@/data/worlds';
+import type {
+  SettingsData,
+  SimulationAudioVisualEvent,
+  WorldThemeId,
+} from '@/game/core/types';
+
+/**
+ * Procedural Web Audio API sound & ambience engine for AFTERIMAGE.
+ * Respects browser autoplay restrictions, provides independent Master/Music/SFX gains,
+ * and requires zero external audio file requests.
+ */
+export class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
+
+  private ambienceNodes: Array<{ osc: OscillatorNode; gain: GainNode }> = [];
+  private musicTimer: number | null = null;
+  private musicStep = 0;
+  private currentWorld: WorldThemeId = 'vault';
+  private unlocked = false;
+
+  private masterVol = 0.72;
+  private musicVol = 0.45;
+  private sfxVol = 0.8;
+  private muted = false;
+
+  public unlock(): void {
+    if (typeof window === 'undefined') return;
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      try {
+        this.ctx = new AudioCtx();
+        this.masterGain = this.ctx.createGain();
+        this.musicGain = this.ctx.createGain();
+        this.sfxGain = this.ctx.createGain();
+        this.musicGain.connect(this.masterGain);
+        this.sfxGain.connect(this.masterGain);
+        this.masterGain.connect(this.ctx.destination);
+        this.applyGains();
+      } catch {
+        return;
+      }
+    }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    if (!this.unlocked) {
+      this.unlocked = true;
+      this.startWorldAmbience(this.currentWorld);
+    }
+  }
+
+  public syncSettings(settings: SettingsData): void {
+    this.masterVol = settings.masterVolume;
+    this.musicVol = settings.musicVolume;
+    this.sfxVol = settings.sfxVolume;
+    this.muted = settings.muted;
+    this.applyGains();
+  }
+
+  private applyGains(): void {
+    if (!this.ctx || !this.masterGain || !this.musicGain || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const m = this.muted ? 0 : this.masterVol;
+    this.masterGain.gain.setTargetAtTime(m, now, 0.04);
+    this.musicGain.gain.setTargetAtTime(this.musicVol * 0.28, now, 0.08);
+    this.sfxGain.gain.setTargetAtTime(this.sfxVol * 0.55, now, 0.03);
+  }
+
+  public setWorld(worldId: WorldThemeId): void {
+    if (this.currentWorld === worldId && this.ambienceNodes.length > 0) return;
+    this.currentWorld = worldId;
+    if (this.unlocked) {
+      this.startWorldAmbience(worldId);
+    }
+  }
+
+  private stopAmbience(): void {
+    const now = this.ctx?.currentTime ?? 0;
+    for (const node of this.ambienceNodes) {
+      try {
+        node.gain.gain.setTargetAtTime(0, now, 0.15);
+        node.osc.stop(now + 0.5);
+      } catch {
+        // ignore stopped oscillator
+      }
+    }
+    this.ambienceNodes = [];
+    if (this.musicTimer !== null) {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+  }
+
+  private startWorldAmbience(worldId: WorldThemeId): void {
+    if (!this.ctx || !this.musicGain) return;
+    this.stopAmbience();
+
+    const theme = WORLD_THEMES[worldId];
+    const now = this.ctx.currentTime;
+
+    // Warm lowpass-filtered pad drone unique to each world
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(worldId === 'void' ? 360 : worldId === 'sky' ? 680 : 520, now);
+    filter.connect(this.musicGain);
+
+    theme.ambienceFreqs.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.detune.setValueAtTime((idx - 1.5) * 4.5, now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.setTargetAtTime(idx === 0 ? 0.14 : 0.06, now, 0.8);
+      osc.connect(g);
+      g.connect(filter);
+      osc.start(now);
+      this.ambienceNodes.push({ osc, gain: g });
+    });
+
+    // Minimalist ambient glass-harp arpeggio
+    const pattern = [0, 2, 4, 3, 5, 2, 1, 4];
+    this.musicTimer = window.setInterval(() => {
+      if (!this.ctx || !this.musicGain || this.muted || this.ctx.state !== 'running') return;
+      if (this.musicVol < 0.02 || this.masterVol < 0.02) return;
+      const scale = WORLD_THEMES[this.currentWorld].musicScale;
+      const noteIdx = pattern[this.musicStep % pattern.length] % scale.length;
+      this.musicStep += 1;
+      // Leave gentle breath rests
+      if (this.musicStep % 5 === 0) return;
+      const freq = scale[noteIdx] * (this.musicStep % 8 === 0 ? 2 : 1);
+      const t = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const env = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(0.11, t + 0.04);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + 2.2);
+      osc.connect(env);
+      env.connect(this.musicGain);
+      osc.start(t);
+      osc.stop(t + 2.3);
+    }, 1150);
+  }
+
+  public playUiClick(): void {
+    this.tone(660, 880, 0.055, 'sine', 0.14);
+  }
+
+  public playUiSuccess(): void {
+    this.chord([523.25, 659.25, 783.99, 1046.5], 0.55, 'triangle', 0.13, 0.05);
+  }
+
+  public handleEvent(ev: SimulationAudioVisualEvent): void {
+    if (!this.ctx || !this.sfxGain || this.muted || this.ctx.state !== 'running') return;
+
+    switch (ev.type) {
+      case 'footstep': {
+        const gain = (ev.value ?? 0.65) * 0.08;
+        this.tone(125 + Math.random() * 25, 80, 0.045, 'triangle', gain);
+        this.noiseBurst(0.03, 1400, gain * 0.45);
+        break;
+      }
+      case 'jump': {
+        const scale = ev.value ?? 1;
+        this.tone(240, 480, 0.12, 'sine', 0.18 * scale);
+        break;
+      }
+      case 'land': {
+        this.tone(130, 52, 0.1, 'triangle', 0.22);
+        this.noiseBurst(0.05, 600, 0.09);
+        break;
+      }
+      case 'plate_on': {
+        this.tone(330, 523.25, 0.14, 'triangle', 0.24);
+        this.tone(659.25, 659.25, 0.2, 'sine', 0.12, 0.04);
+        break;
+      }
+      case 'plate_off': {
+        this.tone(392, 247, 0.12, 'sine', 0.15);
+        break;
+      }
+      case 'switch_on': {
+        this.chord([440, 659.25, 880], 0.22, 'sine', 0.18, 0.025);
+        break;
+      }
+      case 'switch_off': {
+        this.tone(440, 293.66, 0.14, 'triangle', 0.16);
+        break;
+      }
+      case 'door_open': {
+        this.tone(140, 280, 0.34, 'sawtooth', 0.07);
+        this.noiseBurst(0.28, 900, 0.08);
+        this.tone(587.33, 783.99, 0.25, 'sine', 0.11, 0.05);
+        break;
+      }
+      case 'door_close': {
+        this.tone(240, 110, 0.28, 'triangle', 0.11);
+        break;
+      }
+      case 'grab': {
+        this.tone(280, 420, 0.09, 'triangle', 0.22);
+        break;
+      }
+      case 'release': {
+        this.tone(220, 120, 0.09, 'triangle', 0.2);
+        break;
+      }
+      case 'socket_insert': {
+        this.chord([523.25, 659.25, 987.77], 0.42, 'sine', 0.2, 0.04);
+        break;
+      }
+      case 'structure_built': {
+        this.chord([261.63, 392.0, 523.25, 659.25, 783.99], 0.85, 'triangle', 0.18, 0.06);
+        break;
+      }
+      case 'teleport': {
+        this.tone(280, 1120, 0.28, 'sine', 0.2);
+        this.tone(560, 1480, 0.24, 'triangle', 0.1, 0.03);
+        break;
+      }
+      case 'machine_start': {
+        this.tone(160, 320, 0.25, 'sawtooth', 0.07);
+        break;
+      }
+      case 'machine_done': {
+        this.chord([587.33, 880, 1174.66], 0.4, 'sine', 0.18, 0.05);
+        break;
+      }
+      case 'generator_spawn': {
+        this.tone(360, 540, 0.12, 'sine', 0.17);
+        break;
+      }
+      case 'conflict': {
+        this.tone(220, 165, 0.16, 'sawtooth', 0.14);
+        this.tone(233, 155, 0.16, 'square', 0.08, 0.04);
+        break;
+      }
+      case 'countdown_tick': {
+        const urgent = (ev.value ?? 10) <= 3;
+        this.tone(urgent ? 880 : 660, urgent ? 990 : 660, 0.07, 'sine', urgent ? 0.2 : 0.11);
+        break;
+      }
+      case 'reset_start': {
+        // Iconic temporal rewind sweep + crystalline chime
+        this.tone(680, 110, 0.42, 'sine', 0.28);
+        this.tone(180, 920, 0.36, 'triangle', 0.14, 0.08);
+        this.noiseBurst(0.32, 1800, 0.09);
+        break;
+      }
+      case 'materialize': {
+        this.chord([440, 554.37, 659.25, 880], 0.46, 'sine', 0.12, 0.045);
+        break;
+      }
+      case 'exit_unlock': {
+        this.chord([392, 493.88, 587.33, 783.99], 0.65, 'sine', 0.18, 0.05);
+        break;
+      }
+      case 'level_complete': {
+        this.chord([261.63, 329.63, 392.0, 493.88, 587.33, 783.99], 1.35, 'triangle', 0.2, 0.075);
+        break;
+      }
+      case 'terminal_open': {
+        this.chord([523.25, 783.99], 0.22, 'sine', 0.15, 0.04);
+        break;
+      }
+      case 'quota_up': {
+        this.chord([440, 554.37, 659.25, 880, 1108.73], 0.75, 'triangle', 0.18, 0.05);
+        break;
+      }
+    }
+  }
+
+  private tone(
+    freqStart: number,
+    freqEnd: number,
+    duration: number,
+    type: OscillatorType,
+    volume: number,
+    delay = 0
+  ): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const t = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, freqStart), t);
+    if (freqEnd !== freqStart) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t + duration);
+    }
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(volume, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + duration + 0.03);
+  }
+
+  private chord(
+    freqs: number[],
+    duration: number,
+    type: OscillatorType,
+    volume: number,
+    stagger = 0.04
+  ): void {
+    freqs.forEach((f, i) => {
+      this.tone(f, f, duration, type, volume / Math.sqrt(freqs.length), i * stagger);
+    });
+  }
+
+  private noiseBurst(duration: number, cutoffHz: number, volume: number): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const length = Math.max(64, Math.floor(this.ctx.sampleRate * duration));
+    const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / length);
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = cutoffHz;
+    filter.Q.value = 1.2;
+    const g = this.ctx.createGain();
+    g.gain.value = volume;
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxGain);
+    src.start();
+  }
+
+  public dispose(): void {
+    this.stopAmbience();
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
+    }
+  }
+}
+
+export const soundEngine = new SoundEngine();
