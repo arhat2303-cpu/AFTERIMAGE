@@ -16,7 +16,12 @@ export function animateRobotRig(
   rig.root.visible = actor.visible;
   if (!actor.visible) return;
 
-  rig.root.position.set(actor.position.x, actor.position.y, actor.position.z);
+  const flipped = Boolean(actor.gravityFlipped);
+  const targetFlipZ = flipped ? Math.PI : 0;
+  rig.root.rotation.z =
+    dt > 0 ? damp(rig.root.rotation.z, targetFlipZ, 12, dt) : targetFlipZ;
+  const flipFrac = rig.root.rotation.z / Math.PI;
+  rig.root.position.set(actor.position.x, actor.position.y + flipFrac * 1.66, actor.position.z);
   rig.root.rotation.y = actor.yaw;
 
   const st = actor.animState;

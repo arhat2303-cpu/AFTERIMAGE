@@ -72,6 +72,9 @@ export interface CompletionSummary {
   isNewBest: boolean;
   replayId: string;
   nextLevel?: LevelDefinition;
+  /** Set when completing a chapter finale chamber (e.g. Chamber 40 -> 'ch_2'). */
+  completedChapterId?: string;
+  newlyUnlockedCosmetics?: string[];
 }
 
 interface AppStore {
@@ -156,7 +159,12 @@ interface AppStore {
     itemsGrabbed: number;
     structuresBuilt: number;
     conflictsTriggered: number;
+    memoryFragmentsDelivered?: number;
+    reconstructionsTriggered?: number;
+    temporalLocksActivated?: number;
+    mirrorsRotated?: number;
   }) => void;
+  openChapterCompleteCinematic: (chapterId?: string) => void;
   recordInfiniteProgress: (tier: number, deliveries: number) => void;
   recordLevelCompleted: (payload: {
     level: LevelDefinition;
@@ -211,7 +219,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     mutated: SaveData,
     ctx?: Parameters<typeof evaluateAchievements>[1]
   ) => {
-    const { nextSave, newlyUnlocked } = evaluateAchievements(mutated, ctx);
+    const { nextSave, newlyUnlocked, newlyUnlockedCosmetics } = evaluateAchievements(mutated, ctx);
     persistSaveToStorage(nextSave);
     set({ save: nextSave });
     const hooks = getCloudSyncHooks();
@@ -228,6 +236,20 @@ export const useAppStore = create<AppStore>((set, get) => {
     for (const ach of newlyUnlocked) {
       pushAchToast(ach);
     }
+    for (const cid of newlyUnlockedCosmetics) {
+      const cos = getCosmeticById(cid);
+      get().pushToast({
+        kind: 'reward',
+        title: `Exclusive Reward: ${cos.name}`,
+        subtitle: cos.rewardHint ?? 'Unlocked in Collection!',
+      });
+    }
+    if (newlyUnlockedCosmetics.includes('skin_eternal_echo')) {
+      soundEngine.playChapterComplete();
+    } else if (newlyUnlockedCosmetics.length > 0) {
+      soundEngine.playWorldComplete();
+    }
+    return { newlyUnlocked, newlyUnlockedCosmetics };
   };
 
   const pushAchToast = (ach: AchievementDef) => {
@@ -574,11 +596,19 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     recordLoopStats: (delta) => {
+      const mem = delta.memoryFragmentsDelivered ?? 0;
+      const locks = delta.temporalLocksActivated ?? 0;
+      const mirs = delta.mirrorsRotated ?? 0;
+      const recs = delta.reconstructionsTriggered ?? 0;
       if (
         delta.switchesFlipped === 0 &&
         delta.itemsGrabbed === 0 &&
         delta.structuresBuilt === 0 &&
-        delta.conflictsTriggered === 0
+        delta.conflictsTriggered === 0 &&
+        mem === 0 &&
+        locks === 0 &&
+        mirs === 0 &&
+        recs === 0
       ) {
         return;
       }
@@ -589,9 +619,23 @@ export const useAppStore = create<AppStore>((set, get) => {
           ...cur.stats,
           totalSwitchesFlipped: cur.stats.totalSwitchesFlipped + delta.switchesFlipped,
           totalItemsGrabbed: cur.stats.totalItemsGrabbed + delta.itemsGrabbed,
-          totalStructuresBuilt: cur.stats.totalStructuresBuilt + delta.structuresBuilt,
+          totalStructuresBuilt: cur.stats.totalStructuresBuilt + delta.structuresBuilt + recs,
           totalConflictsTriggered: cur.stats.totalConflictsTriggered + delta.conflictsTriggered,
+          totalMemoryFragmentsDelivered: (cur.stats.totalMemoryFragmentsDelivered ?? 0) + mem,
+          totalReconstructions: (cur.stats.totalReconstructions ?? 0) + recs,
+          totalTemporalLocks: (cur.stats.totalTemporalLocks ?? 0) + locks,
+          totalMirrorsRotated: (cur.stats.totalMirrorsRotated ?? 0) + mirs,
         },
+      });
+    },
+
+    openChapterCompleteCinematic: () => {
+      soundEngine.unlock();
+      soundEngine.playChapterComplete();
+      set({
+        paused: false,
+        completionSummary: null,
+        screen: 'chapter_complete',
       });
     },
 
@@ -762,7 +806,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         syncHooks.onLeaderboardRecorded(lbEntry);
       }
 
-      applySaveAndAchievements(nextSave, {
+      const achResult = applySaveAndAchievements(nextSave, {
         activeAfterimages: timelinesUsed,
         justCompleted: {
           levelId: level.id,
@@ -780,6 +824,10 @@ export const useAppStore = create<AppStore>((set, get) => {
         mode === 'campaign' && campIdx >= 0 && campIdx < CAMPAIGN_LEVELS.length - 1
           ? CAMPAIGN_LEVELS[campIdx + 1]
           : undefined;
+      const completedChapterId =
+        mode === 'campaign' && level.id === 'lvl_40_the_nexus_beyond'
+          ? 'ch_2'
+          : undefined;
 
       set({
         savedReplays: updatedReplays,
@@ -796,6 +844,8 @@ export const useAppStore = create<AppStore>((set, get) => {
           isNewBest,
           replayId: replay.id,
           nextLevel,
+          completedChapterId,
+          newlyUnlockedCosmetics: achResult.newlyUnlockedCosmetics,
         },
       });
     },

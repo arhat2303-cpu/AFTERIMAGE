@@ -322,7 +322,64 @@ export class SoundEngine {
         this.chord([440, 554.37, 659.25, 880, 1108.73], 0.75, 'triangle', 0.18, 0.05);
         break;
       }
+      case 'gravity_shift': {
+        this.tone(160, 540, 0.34, 'sine', 0.22);
+        this.tone(320, 180, 0.28, 'triangle', 0.12, 0.06);
+        break;
+      }
+      case 'cell_insert': {
+        this.tone(180, 360, 0.18, 'sawtooth', 0.11);
+        this.chord([293.66, 440, 587.33], 0.48, 'triangle', 0.18, 0.04);
+        break;
+      }
+      case 'mirror_rotate': {
+        this.tone(720, 1080, 0.12, 'sine', 0.16);
+        this.tone(1280, 1480, 0.09, 'triangle', 0.09, 0.03);
+        break;
+      }
+      case 'beam_activate': {
+        this.chord([523.25, 783.99, 1046.5], 0.42, 'sine', 0.15, 0.03);
+        break;
+      }
+      case 'phase_shift': {
+        this.tone(420, 260, 0.18, 'sine', 0.14);
+        this.noiseBurst(0.14, 2400, 0.06);
+        break;
+      }
+      case 'memory_collect': {
+        this.chord([587.33, 739.99, 880, 1174.66], 0.62, 'sine', 0.17, 0.045);
+        break;
+      }
+      case 'reconstruct_on': {
+        this.chord([261.63, 392.0, 523.25, 659.25], 0.55, 'triangle', 0.16, 0.035);
+        this.noiseBurst(0.18, 1600, 0.05);
+        break;
+      }
+      case 'temporal_lock_on': {
+        this.tone(880, 440, 0.22, 'sine', 0.2);
+        this.chord([293.66, 440, 659.25], 0.55, 'sine', 0.16, 0.03);
+        break;
+      }
+      case 'temporal_lock_off': {
+        this.tone(440, 660, 0.18, 'sine', 0.13);
+        break;
+      }
+      case 'reality_transform': {
+        this.tone(140, 210, 0.22, 'triangle', 0.12);
+        break;
+      }
     }
+  }
+
+  public playWorldComplete(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    this.chord([293.66, 369.99, 440, 587.33, 739.99, 880], 1.45, 'triangle', 0.22, 0.065);
+  }
+
+  public playChapterComplete(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    this.chord([220, 277.18, 329.63, 440, 554.37, 659.25, 880], 2.2, 'sine', 0.24, 0.085);
+    this.chord([293.66, 440, 587.33, 880, 1174.66], 2.0, 'triangle', 0.16, 0.09);
   }
 
   private tone(

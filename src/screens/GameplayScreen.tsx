@@ -551,6 +551,19 @@ export function GameplayScreen() {
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {completion.completedChapterId === 'ch_2' && (
+                <button
+                  className="btn btn-primary"
+                  style={{
+                    background: 'linear-gradient(90deg, #F59E0B, #A855F7)',
+                    color: '#090612',
+                    fontWeight: 800,
+                  }}
+                  onClick={() => useAppStore.getState().openChapterCompleteCinematic('ch_2')}
+                >
+                  Continue · Chapter II Cinematic <ArrowRight size={16} />
+                </button>
+              )}
               {completion.nextLevel && (
                 <button
                   className="btn btn-primary"

@@ -132,6 +132,16 @@ export function mergeSaveData(
       new Set([...a.stats.terminalsDiscovered, ...b.stats.terminalsDiscovered])
     ),
     paradoxCleared: Array.from(new Set([...a.stats.paradoxCleared, ...b.stats.paradoxCleared])),
+    totalMirrorsRotated: Math.max(a.stats.totalMirrorsRotated ?? 0, b.stats.totalMirrorsRotated ?? 0),
+    totalMemoryFragmentsDelivered: Math.max(
+      a.stats.totalMemoryFragmentsDelivered ?? 0,
+      b.stats.totalMemoryFragmentsDelivered ?? 0
+    ),
+    totalTemporalLocks: Math.max(a.stats.totalTemporalLocks ?? 0, b.stats.totalTemporalLocks ?? 0),
+    totalReconstructions: Math.max(
+      a.stats.totalReconstructions ?? 0,
+      b.stats.totalReconstructions ?? 0
+    ),
   };
 
   const walletBalance =

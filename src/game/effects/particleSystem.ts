@@ -179,26 +179,42 @@ export class EffectsManager {
   public spawnTrailMote(pos: Vec3, colorHex: string, trailStyle: string, elapsed: number): void {
     if (this.density < 0.15) return;
     if (Math.random() > this.density * 0.55) return;
+    const styleColorMap: Record<string, string> = {
+      trail_gold: '#FBBF24',
+      trail_gravity_distortion: '#A855F7',
+      trail_plasma_reactor: '#F97316',
+      trail_quantum_ribbon: Math.sin(elapsed * 9) > 0 ? '#06B6D4' : '#EC4899',
+      trail_fragmented_memory: '#10B981',
+      trail_golden_timeline: '#FDE68A',
+    };
     this.tmpColor.set(
-      trailStyle === 'trail_gold'
-        ? '#FBBF24'
-        : trailStyle === 'trail_prism' && Math.random() > 0.5
-          ? '#F472B6'
-          : colorHex
+      styleColorMap[trailStyle] ??
+        (trailStyle === 'trail_prism' && Math.random() > 0.5 ? '#F472B6' : colorHex)
     );
 
     const p = this.pool[this.cursor];
     this.cursor = (this.cursor + 1) % MAX_BURST;
-    const helixOffset = trailStyle === 'trail_helix' ? Math.sin(elapsed * 12) * 0.28 : 0;
+    const waveOffset =
+      trailStyle === 'trail_helix' || trailStyle === 'trail_quantum_ribbon'
+        ? Math.sin(elapsed * 12) * 0.28
+        : trailStyle === 'trail_gravity_distortion'
+          ? Math.cos(elapsed * 8) * 0.34
+          : 0;
     p.alive = true;
     p.life = 0;
-    p.maxLife = trailStyle === 'trail_prism' ? 0.65 : 0.45;
-    p.x = pos.x + helixOffset + (Math.random() - 0.5) * 0.16;
-    p.y = pos.y + 0.55 + (trailStyle === 'trail_helix' ? Math.cos(elapsed * 12) * 0.22 : (Math.random() - 0.5) * 0.35);
+    p.maxLife =
+      trailStyle === 'trail_prism' || trailStyle === 'trail_golden_timeline' ? 0.68 : 0.48;
+    p.x = pos.x + waveOffset + (Math.random() - 0.5) * 0.16;
+    p.y =
+      pos.y +
+      0.55 +
+      (trailStyle === 'trail_helix' || trailStyle === 'trail_quantum_ribbon'
+        ? Math.cos(elapsed * 12) * 0.22
+        : (Math.random() - 0.5) * 0.35);
     p.z = pos.z + (Math.random() - 0.5) * 0.16;
-    p.vx = (Math.random() - 0.5) * 0.2;
-    p.vy = 0.28 + Math.random() * 0.25;
-    p.vz = (Math.random() - 0.5) * 0.2;
+    p.vx = (Math.random() - 0.5) * 0.22;
+    p.vy = trailStyle === 'trail_gravity_distortion' ? 0.65 : 0.28 + Math.random() * 0.25;
+    p.vz = (Math.random() - 0.5) * 0.22;
     p.r = this.tmpColor.r;
     p.g = this.tmpColor.g;
     p.b = this.tmpColor.b;
@@ -233,6 +249,11 @@ export class EffectsManager {
       reset_violet: '#8B5CF6',
       reset_gold: '#FBBF24',
       reset_emerald: '#34D399',
+      reset_gravity_collapse: '#A855F7',
+      reset_reactor_pulse: '#F97316',
+      reset_quantum_fracture: '#EC4899',
+      reset_archive_reconstruction: '#10B981',
+      reset_temporal_convergence: '#FDE68A',
     };
     const hex = colorMap[resetEffectId] ?? '#22D3EE';
     this.resetWaveMat.uniforms.uColor.value.set(hex);

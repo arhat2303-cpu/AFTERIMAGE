@@ -6,7 +6,27 @@ export interface Vec3 {
   z: number;
 }
 
-export type WorldThemeId = 'vault' | 'sky' | 'factory' | 'city' | 'void' | 'mirror' | 'foundry';
+export type WorldThemeId =
+  | 'vault'
+  | 'sky'
+  | 'factory'
+  | 'city'
+  | 'void'
+  | 'mirror'
+  | 'foundry'
+  | 'gravity_nexus'
+  | 'chrono_reactor'
+  | 'quantum_mirage'
+  | 'fractured_archive'
+  | 'temporal_frontier';
+
+export type DifficultyTier =
+  | 'introduction'
+  | 'intermediate'
+  | 'advanced'
+  | 'expert'
+  | 'master'
+  | 'finale';
 
 export type GameMode =
   | 'campaign'
@@ -21,6 +41,7 @@ export type GameMode =
 export type AppScreen =
   | 'menu'
   | 'cinematic'
+  | 'chapter_complete'
   | 'campaign'
   | 'modes'
   | 'play'
@@ -55,6 +76,7 @@ export interface RecordedFrame {
   animPhase: number;
   grounded: boolean;
   carryingId: string | null;
+  gravityFlipped?: boolean;
 }
 
 export type InteractionEventType =
@@ -65,6 +87,8 @@ export type InteractionEventType =
   | 'release'
   | 'insert_socket'
   | 'activate_generator'
+  | 'rotate_mirror'
+  | 'temporal_lock'
   | 'jump'
   | 'terminal';
 
@@ -152,7 +176,15 @@ export interface StaticBlockDef {
 
 // ---------- Dynamic & Puzzle Entities ----------
 
-export type DynamicItemKind = 'crate' | 'energy_cube' | 'raw_material' | 'refined_core';
+export type DynamicItemKind =
+  | 'crate'
+  | 'energy_cube'
+  | 'raw_material'
+  | 'refined_core'
+  | 'energy_cell'
+  | 'memory_fragment';
+
+export type RuneSymbolId = 'delta' | 'omega' | 'sigma' | 'phi' | 'alpha' | 'psi';
 
 export interface PressurePlateDef {
   id: string;
@@ -161,6 +193,8 @@ export interface PressurePlateDef {
   label?: string;
   color?: string;
   requireItem?: boolean;
+  inverted?: boolean; // Mounted on ceiling for inverted-gravity walks
+  dimension?: 'alpha' | 'beta' | 'shared';
 }
 
 export interface SwitchDef {
@@ -172,6 +206,9 @@ export interface SwitchDef {
   initialState?: boolean;
   label?: string;
   color?: string;
+  symbol?: RuneSymbolId;
+  inverted?: boolean;
+  dimension?: 'alpha' | 'beta' | 'shared';
 }
 
 export interface DoorDef {
@@ -329,10 +366,127 @@ export interface AuraBeat {
   speaker?: string;
 }
 
+export interface GravityZoneDef {
+  id: string;
+  position: Vec3; // center of 3D box zone
+  size: Vec3;
+  mode: 'inverted' | 'lift' | 'low_g';
+  liftSpeed?: number; // units/sec upward for lift mode
+  targetY?: number; // optional soft ceiling height for lift
+  condition?: ConditionDef;
+  label?: string;
+  color?: string;
+}
+
+export interface BeamEmitterDef {
+  id: string;
+  position: Vec3;
+  direction: { x: number; z: number };
+  maxLength?: number;
+  color?: string;
+  condition?: ConditionDef;
+  label?: string;
+}
+
+export interface MirrorDef {
+  id: string;
+  position: Vec3;
+  /** Orientation index into anglesDeg (default [45, 135, 0, 90]) */
+  initialAngleIndex?: number;
+  /** Allowed mirror plane yaw angles in degrees relative to +X */
+  anglesDeg?: number[];
+  rotatable?: boolean;
+  /** Optional powered sliding position (moves to slideEnd when slideCondition is true) */
+  slideEnd?: Vec3;
+  slideSpeed?: number;
+  slideCondition?: ConditionDef;
+  label?: string;
+  color?: string;
+}
+
+export interface BeamReceiverDef {
+  id: string;
+  position: Vec3;
+  radius?: number;
+  color?: string;
+  label?: string;
+}
+
+export interface PhaseBlockDef {
+  id: string;
+  position: Vec3;
+  size: Vec3;
+  rotationY?: number;
+  phaseGroup: 'A' | 'B';
+  /** Solid when evaluateCondition(condition) === !invert */
+  condition?: ConditionDef;
+  invert?: boolean;
+  kind?: 'platform' | 'wall' | 'bridge';
+  color?: string;
+  label?: string;
+}
+
+export interface ReconstructPieceDef {
+  id: string;
+  position: Vec3;
+  size: Vec3;
+  rotationY?: number;
+  kind: 'bridge' | 'stairs' | 'platform';
+}
+
+export interface ReconstructionStationDef {
+  id: string;
+  position: Vec3; // emitter pad location
+  condition: ConditionDef;
+  pieces: ReconstructPieceDef[];
+  color?: string;
+  label?: string;
+}
+
+export interface SymbolClueDef {
+  id: string;
+  position: Vec3;
+  rotationY?: number;
+  symbol: RuneSymbolId;
+  orderNumber: number; // 1..6
+  color?: string;
+  revealCondition?: ConditionDef;
+  label?: string;
+}
+
+export interface TemporalLockDef {
+  id: string;
+  position: Vec3;
+  targetIds: string[];
+  durationSeconds: number;
+  /** If provided, also activates automatically while condition is true */
+  condition?: ConditionDef;
+  label?: string;
+  color?: string;
+}
+
+export interface TransformingBlockStateDef {
+  position: Vec3;
+  size: Vec3;
+  rotationY?: number;
+  solid?: boolean;
+}
+
+export interface TransformingBlockDef {
+  id: string;
+  states: TransformingBlockStateDef[];
+  intervalSeconds: number;
+  phaseOffsetSeconds?: number;
+  color?: string;
+  label?: string;
+}
+
 export interface LevelDefinition {
   schemaVersion: number;
   id: string;
   number?: number;
+  chapterId?: string;
+  difficulty?: DifficultyTier;
   name: string;
   worldId: WorldThemeId;
   worldName: string;
@@ -376,6 +530,15 @@ export interface LevelDefinition {
   items: DynamicItemDef[];
   terminals: TerminalDef[];
   wires: WireLinkDef[];
+  gravityZones?: GravityZoneDef[];
+  beamEmitters?: BeamEmitterDef[];
+  mirrors?: MirrorDef[];
+  beamReceivers?: BeamReceiverDef[];
+  phaseBlocks?: PhaseBlockDef[];
+  reconstructions?: ReconstructionStationDef[];
+  symbolClues?: SymbolClueDef[];
+  temporalLocks?: TemporalLockDef[];
+  transformingBlocks?: TransformingBlockDef[];
   auraBeats?: AuraBeat[];
   initialTimelines?: TimelineRecording[];
   isCustom?: boolean;
@@ -413,6 +576,8 @@ export interface ActorRuntimeState {
   interactTimer: number;
   platformId: string | null;
   materializeProgress: number; // 0..1
+  gravityFlipped?: boolean;
+  inLowGravity?: boolean;
 }
 
 export interface PlateRuntimeState {
@@ -522,6 +687,64 @@ export interface DynamicItemRuntimeState {
   teleportCooldown: number;
 }
 
+export interface GravityZoneRuntimeState {
+  id: string;
+  active: boolean;
+}
+
+export interface MirrorRuntimeState {
+  id: string;
+  angleIndex: number;
+  angleRad: number;
+  position: Vec3;
+  t: number; // 0..1 slide progress
+  locked: boolean;
+}
+
+export interface BeamSegmentRuntime {
+  emitterId: string;
+  from: Vec3;
+  to: Vec3;
+  color: string;
+}
+
+export interface BeamReceiverRuntimeState {
+  id: string;
+  active: boolean;
+}
+
+export interface PhaseBlockRuntimeState {
+  id: string;
+  solid: boolean;
+  opacity: number; // 0.16..1
+  locked: boolean;
+}
+
+export interface ReconstructionRuntimeState {
+  id: string;
+  active: boolean;
+  progress: number; // 0..1
+  locked: boolean;
+}
+
+export interface TemporalLockRuntimeState {
+  id: string;
+  active: boolean;
+  remainingTicks: number;
+}
+
+export interface TransformingBlockRuntimeState {
+  id: string;
+  stateIndex: number;
+  position: Vec3;
+  size: Vec3;
+  rotationY: number;
+  solid: boolean;
+  warning: boolean; // true shortly before shifting
+  locked: boolean;
+  elapsedTicks: number;
+}
+
 export interface SimulationAudioVisualEvent {
   type:
     | 'footstep'
@@ -548,14 +771,24 @@ export interface SimulationAudioVisualEvent {
     | 'exit_unlock'
     | 'level_complete'
     | 'terminal_open'
-    | 'quota_up';
+    | 'quota_up'
+    | 'gravity_shift'
+    | 'cell_insert'
+    | 'mirror_rotate'
+    | 'beam_activate'
+    | 'phase_shift'
+    | 'memory_collect'
+    | 'reconstruct_on'
+    | 'temporal_lock_on'
+    | 'temporal_lock_off'
+    | 'reality_transform';
   position?: Vec3;
   detail?: string;
   value?: number;
 }
 
 export interface InteractionPrompt {
-  action: 'interact' | 'grab' | 'release' | 'insert' | 'terminal' | 'generator';
+  action: 'interact' | 'grab' | 'release' | 'insert' | 'terminal' | 'generator' | 'mirror' | 'lock';
   keyLabel: string;
   label: string;
   targetId: string;
@@ -733,6 +966,10 @@ export interface PlayerStats {
   bestInfiniteDeliveries: number;
   terminalsDiscovered: string[];
   paradoxCleared: string[];
+  totalMemoryFragmentsDelivered?: number;
+  totalReconstructions?: number;
+  totalTemporalLocks?: number;
+  totalMirrorsRotated?: number;
 }
 
 export interface SaveData {

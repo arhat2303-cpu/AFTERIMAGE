@@ -12,6 +12,13 @@ import {
   User,
 } from 'lucide-react';
 import { PlayerAvatar, SyncStatusBadge } from '@/components/SyncStatusBadge';
+import {
+  CHAPTER_DEFINITIONS,
+  WORLD_DEFINITIONS,
+  getChapterForLevel,
+  getReleasedChapters,
+  getWorldsForChapter,
+} from '@/data/campaignRegistry';
 import { CAMPAIGN_LEVELS } from '@/game/levels/campaignLevels';
 import { getCloudProvider, isBrowserOnline } from '@/services/glitchworksClient';
 import { GLITCHWORKS_GAME_ID, type GlobalLeaderboardEntry } from '@/services/glitchworksTypes';
@@ -20,6 +27,7 @@ import { useAppStore } from '@/state/useAppStore';
 
 type BoardTab = 'global' | 'personal' | 'local';
 type ModeFilter = 'all' | 'campaign' | 'daily' | 'speedrun' | 'paradox';
+type SortMetric = 'timelines' | 'time' | 'stars';
 
 export function LeaderboardsScreen() {
   const save = useAppStore((s) => s.save);
@@ -32,7 +40,20 @@ export function LeaderboardsScreen() {
 
   const [boardTab, setBoardTab] = useState<BoardTab>('global');
   const [filterMode, setFilterMode] = useState<ModeFilter>('all');
+  const [filterChapter, setFilterChapter] = useState<string>('all');
+  const [filterWorld, setFilterWorld] = useState<string>('all');
   const [filterLevel, setFilterLevel] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<SortMetric>('timelines');
+
+  const releasedChapters = getReleasedChapters(CHAPTER_DEFINITIONS);
+  const availableWorlds =
+    filterChapter === 'all' ? WORLD_DEFINITIONS : getWorldsForChapter(filterChapter);
+  const availableLevels = CAMPAIGN_LEVELS.filter((lvl) => {
+    if (filterChapter !== 'all' && getChapterForLevel(lvl)?.id !== filterChapter) return false;
+    if (filterWorld !== 'all' && lvl.worldId !== filterWorld) return false;
+    return true;
+  });
+  const allowedLevelIds = new Set(availableLevels.map((l) => l.id));
 
   const [globalEntries, setGlobalEntries] = useState<GlobalLeaderboardEntry[]>([]);
   const [globalLoading, setGlobalLoading] = useState(false);
@@ -78,9 +99,28 @@ export function LeaderboardsScreen() {
     }
   }, [boardTab, accountUser, fetchGlobal]);
 
+  const compareEntries = <T extends { timelinesUsed: number; timeSeconds: number; stars: number }>(
+    a: T,
+    b: T
+  ): number => {
+    if (sortBy === 'time') return a.timeSeconds - b.timeSeconds || a.timelinesUsed - b.timelinesUsed;
+    if (sortBy === 'stars') return b.stars - a.stars || a.timelinesUsed - b.timelinesUsed || a.timeSeconds - b.timeSeconds;
+    return a.timelinesUsed - b.timelinesUsed || a.timeSeconds - b.timeSeconds;
+  };
+
+  const matchesScope = (levelId: string) => {
+    if (filterLevel !== 'all') return levelId === filterLevel;
+    if (filterChapter !== 'all' || filterWorld !== 'all') return allowedLevelIds.has(levelId);
+    return true;
+  };
+
   const localEntries = save.leaderboard
-    .filter((e) => (filterMode === 'all' || e.mode === filterMode) && (filterLevel === 'all' || e.levelId === filterLevel))
-    .sort((a, b) => a.timelinesUsed - b.timelinesUsed || a.timeSeconds - b.timeSeconds);
+    .filter((e) => (filterMode === 'all' || e.mode === filterMode) && matchesScope(e.levelId))
+    .sort(compareEntries);
+
+  const visibleGlobalEntries = globalEntries
+    .filter((e) => (filterMode === 'all' || e.mode === filterMode) && matchesScope(e.levelId))
+    .sort(compareEntries);
 
   return (
     <div className="subscreen" data-testid="leaderboards-screen">
@@ -167,19 +207,62 @@ export function LeaderboardsScreen() {
                   </button>
                 ))}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <select
+                  className="lb-select"
+                  aria-label="Filter by chapter"
+                  value={filterChapter}
+                  onChange={(e) => {
+                    setFilterChapter(e.target.value);
+                    setFilterWorld('all');
+                    setFilterLevel('all');
+                  }}
+                >
+                  <option value="all">All Chapters</option>
+                  {releasedChapters.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      Ch. {ch.romanNumeral} · {ch.title}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="lb-select"
+                  aria-label="Filter by world"
+                  value={filterWorld}
+                  onChange={(e) => {
+                    setFilterWorld(e.target.value);
+                    setFilterLevel('all');
+                  }}
+                >
+                  <option value="all">All Worlds</option>
+                  {availableWorlds.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      W-{w.romanNumeral} · {w.name}
+                    </option>
+                  ))}
+                </select>
                 <select
                   className="lb-select"
                   aria-label="Filter by chamber"
                   value={filterLevel}
                   onChange={(e) => setFilterLevel(e.target.value)}
                 >
-                  <option value="all">All Chambers</option>
-                  {CAMPAIGN_LEVELS.map((lvl, idx) => (
+                  <option value="all">All Chambers ({availableLevels.length})</option>
+                  {availableLevels.map((lvl) => (
                     <option key={lvl.id} value={lvl.id}>
-                      {String(idx + 1).padStart(2, '0')} · {lvl.name}
+                      {String(lvl.number).padStart(2, '0')} · {lvl.name}
                     </option>
                   ))}
+                </select>
+                <select
+                  className="lb-select"
+                  aria-label="Sort leaderboard"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortMetric)}
+                >
+                  <option value="timelines">Sort: Min Timelines</option>
+                  <option value="time">Sort: Fastest Time</option>
+                  <option value="stars">Sort: Highest Stars</option>
                 </select>
                 {boardTab === 'global' && (
                   <button
@@ -259,10 +342,10 @@ export function LeaderboardsScreen() {
                       </tr>
                     </thead>
                     <tbody>
-                      {globalEntries.map((e) => (
+                      {visibleGlobalEntries.map((e, idx) => (
                         <tr key={e.id} className={e.isCurrentUser ? 'lb-row-me' : ''}>
-                          <td className="mono" style={{ fontWeight: 700, color: e.rank <= 3 ? 'var(--gold)' : 'var(--text-muted)' }}>
-                            {e.rank}
+                          <td className="mono" style={{ fontWeight: 700, color: idx < 3 ? 'var(--gold)' : 'var(--text-muted)' }}>
+                            {idx + 1}
                           </td>
                           <td>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>

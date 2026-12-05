@@ -17,6 +17,7 @@ export interface SampledPlaybackPose {
   animPhase: number;
   grounded: boolean;
   carryingId: string | null;
+  gravityFlipped: boolean;
   localTick: number;
 }
 
@@ -45,6 +46,7 @@ export function sampleTimelinePose(
       animPhase: 0,
       grounded: true,
       carryingId: null,
+      gravityFlipped: false,
       localTick: -1,
     };
   }
@@ -65,6 +67,7 @@ export function sampleTimelinePose(
       animPhase: 0,
       grounded: first.grounded,
       carryingId: null,
+      gravityFlipped: Boolean(first.gravityFlipped),
       localTick,
     };
   }
@@ -82,6 +85,7 @@ export function sampleTimelinePose(
         animPhase: 0,
         grounded: last.grounded,
         carryingId: null,
+        gravityFlipped: Boolean(last.gravityFlipped),
         localTick,
       };
     }
@@ -95,6 +99,7 @@ export function sampleTimelinePose(
       animPhase: last.animPhase,
       grounded: last.grounded,
       carryingId: last.carryingId,
+      gravityFlipped: Boolean(last.gravityFlipped),
       localTick,
     };
   }
@@ -139,6 +144,7 @@ export function sampleTimelinePose(
     animPhase: lerp(a.animPhase, b.animPhase, alpha),
     grounded: alpha < 0.5 ? a.grounded : b.grounded,
     carryingId: alpha < 0.5 ? a.carryingId : b.carryingId,
+    gravityFlipped: Boolean(alpha < 0.5 ? a.gravityFlipped : b.gravityFlipped),
     localTick,
   };
 }

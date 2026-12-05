@@ -16,6 +16,8 @@ export const EVENT_PRIORITY: Record<InteractionEventType, number> = {
   grab: 4,
   interact_switch: 5,
   hold_switch_start: 6,
+  rotate_mirror: 6,
+  temporal_lock: 6,
   activate_generator: 7,
   terminal: 8,
   jump: 9,
@@ -29,6 +31,7 @@ export interface FrameCaptureInput {
   animPhase: number;
   grounded: boolean;
   carryingId: string | null;
+  gravityFlipped?: boolean;
 }
 
 export class TimelineRecorder {
@@ -79,6 +82,7 @@ export class TimelineRecorder {
       animPhase: Math.round(input.animPhase * 1000) / 1000,
       grounded: input.grounded,
       carryingId: input.carryingId,
+      ...(input.gravityFlipped ? { gravityFlipped: true } : {}),
     };
 
     if (this.frames.length > 0 && this.frames[this.frames.length - 1].tick === input.tick) {

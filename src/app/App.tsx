@@ -7,6 +7,7 @@ import { soundEngine } from '@/game/audio/soundEngine';
 import { decodeLevelShareCode, extractLevelCodeFromInput } from '@/game/levels/shareCode';
 import { AchievementsScreen } from '@/screens/AchievementsScreen';
 import { CampaignScreen } from '@/screens/CampaignScreen';
+import { ChapterCompletionScreen } from '@/screens/ChapterCompletionScreen';
 import { CollectionScreen } from '@/screens/CollectionScreen';
 import { FieldGuideScreen } from '@/screens/FieldGuideScreen';
 import { GameplayScreen } from '@/screens/GameplayScreen';
@@ -78,6 +79,7 @@ export function App() {
     <div className="app-root" data-reduced-motion={reducedMotion ? 'true' : 'false'}>
       {screen === 'menu' && <MainMenuScreen />}
       {screen === 'cinematic' && <OpeningCinematicScreen />}
+      {screen === 'chapter_complete' && <ChapterCompletionScreen />}
       {screen === 'campaign' && <CampaignScreen />}
       {screen === 'modes' && <ModesScreen />}
       {screen === 'play' && <GameplayScreen />}

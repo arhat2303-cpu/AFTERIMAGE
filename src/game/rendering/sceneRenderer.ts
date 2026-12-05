@@ -19,6 +19,10 @@ import type {
 import { EffectsManager } from '@/game/effects/particleSystem';
 import { evaluateCondition } from '@/game/puzzles/logicEvaluator';
 import {
+  ChapterTwoVisualsManager,
+  buildChapterTwoWorldDecor,
+} from './chapterTwoVisuals';
+import {
   createAfterimageRobotRig,
   createPlayerRobotRig,
   refreshAfterimageBadge,
@@ -124,6 +128,7 @@ export class SceneRenderer {
   private portalMat: THREE.ShaderMaterial | null = null;
   private portalRing: THREE.Mesh | null = null;
   private decoSpinners: Array<{ obj: THREE.Object3D; speedX: number; speedY: number; speedZ: number; bobAmp?: number; baseY?: number }> = [];
+  private ch2Visuals = new ChapterTwoVisualsManager();
 
   private currentTheme: WorldTheme = WORLD_THEMES.vault;
   private equipped: EquippedCosmetics;
@@ -307,6 +312,7 @@ export class SceneRenderer {
     this.itemVisuals.clear();
     this.wireVisuals = [];
     this.decoSpinners = [];
+    this.ch2Visuals.clear();
     this.portalMat = null;
     this.portalRing = null;
   }
@@ -369,6 +375,7 @@ export class SceneRenderer {
       const col = new THREE.Color(p.color ?? theme.accentHex);
       const grp = new THREE.Group();
       grp.position.set(p.position.x, p.position.y, p.position.z);
+      if (p.inverted) grp.rotation.x = Math.PI;
 
       const frameMat = this.track(new THREE.MeshStandardMaterial({ color: '#1E293B', metalness: 0.55, roughness: 0.35 }));
       const frame = new THREE.Mesh(this.track(new THREE.BoxGeometry(sz + 0.24, 0.08, sz + 0.24)), frameMat);
@@ -410,6 +417,7 @@ export class SceneRenderer {
       const grp = new THREE.Group();
       grp.position.set(s.position.x, s.position.y, s.position.z);
       grp.rotation.y = s.rotationY ?? 0;
+      if (s.inverted) grp.rotation.x = Math.PI;
 
       const baseMat = this.track(new THREE.MeshStandardMaterial({ color: '#E2E8F0', metalness: 0.35, roughness: 0.28 }));
       const darkMat = this.track(new THREE.MeshStandardMaterial({ color: '#1E293B', metalness: 0.6, roughness: 0.3 }));
@@ -824,6 +832,15 @@ export class SceneRenderer {
       this.levelGroup.add(grp);
     }
 
+    // Chapter II reusable puzzle mechanics (gravity zones, beams, mirrors, phase blocks, reconstructions, rune clues, temporal locks, transforms)
+    this.ch2Visuals.build(
+      level,
+      theme,
+      this.levelGroup,
+      (res) => this.track(res),
+      this.decoSpinners
+    );
+
     // Iconic Exit Portal Aperture
     if (!level.isInfiniteFactory) {
       this.buildExitPortal(level.exit.position, theme.accentHex);
@@ -1112,6 +1129,20 @@ export class SceneRenderer {
       if (tp) return tp.position;
       const mp = level.movingPlatforms.find((x) => x.id === id);
       if (mp) return mp.start;
+      const gz = (level.gravityZones ?? []).find((x) => x.id === id);
+      if (gz) return { x: gz.position.x, y: gz.position.y - gz.size.y * 0.5, z: gz.position.z };
+      const brx = (level.beamReceivers ?? []).find((x) => x.id === id);
+      if (brx) return brx.position;
+      const mir = (level.mirrors ?? []).find((x) => x.id === id);
+      if (mir) return mir.position;
+      const pb = (level.phaseBlocks ?? []).find((x) => x.id === id);
+      if (pb) return pb.position;
+      const rc = (level.reconstructions ?? []).find((x) => x.id === id);
+      if (rc) return rc.position;
+      const tl = (level.temporalLocks ?? []).find((x) => x.id === id);
+      if (tl) return tl.position;
+      const tb = (level.transformingBlocks ?? []).find((x) => x.id === id);
+      if (tb && tb.states[0]) return tb.states[0].position;
       if (level.exit.id === id) return level.exit.position;
       return null;
     };
@@ -1168,6 +1199,63 @@ export class SceneRenderer {
         this.track(new THREE.MeshBasicMaterial({ color: '#22D3EE' }))
       );
       grp.add(strip);
+      return grp;
+    }
+
+    if (kind === 'energy_cell') {
+      const capMat = this.track(
+        new THREE.MeshStandardMaterial({ color: '#292524', metalness: 0.82, roughness: 0.22 })
+      );
+      const topCap = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.32, 0.34, 0.14, 16)), capMat);
+      topCap.position.y = 0.34;
+      grp.add(topCap);
+      const botCap = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.34, 0.32, 0.14, 16)), capMat);
+      botCap.position.y = -0.34;
+      grp.add(botCap);
+      const cellCore = new THREE.Mesh(
+        this.track(new THREE.CylinderGeometry(0.24, 0.24, 0.56, 16)),
+        this.track(
+          new THREE.MeshStandardMaterial({
+            color: '#FDBA74',
+            emissive: '#F97316',
+            emissiveIntensity: 2.3,
+            roughness: 0.12,
+          })
+        )
+      );
+      cellCore.castShadow = true;
+      grp.add(cellCore);
+      const band = new THREE.Mesh(
+        this.track(new THREE.TorusGeometry(0.36, 0.04, 8, 24)),
+        this.track(new THREE.MeshBasicMaterial({ color: '#FBBF24' }))
+      );
+      band.rotation.x = Math.PI / 2;
+      grp.add(band);
+      return grp;
+    }
+
+    if (kind === 'memory_fragment') {
+      const shard = new THREE.Mesh(
+        this.track(new THREE.OctahedronGeometry(0.38, 0)),
+        this.track(
+          new THREE.MeshStandardMaterial({
+            color: '#99F6E4',
+            emissive: '#10B981',
+            emissiveIntensity: 2.2,
+            roughness: 0.08,
+            metalness: 0.45,
+          })
+        )
+      );
+      shard.scale.set(0.85, 1.32, 0.85);
+      shard.castShadow = true;
+      grp.add(shard);
+      const halo = new THREE.Mesh(
+        this.track(new THREE.TorusGeometry(0.46, 0.032, 8, 28)),
+        this.track(new THREE.MeshBasicMaterial({ color: '#2DD4BF' }))
+      );
+      halo.rotation.set(0.6, 0.4, 0);
+      grp.add(halo);
       return grp;
     }
 
@@ -1408,7 +1496,18 @@ export class SceneRenderer {
       astro2.rotation.set(Math.PI / 2 + 0.25, 0, 0);
       this.decoGroup.add(astro2);
       this.decoSpinners.push({ obj: astro2, speedX: -0.03, speedY: -0.06, speedZ: 0.04 });
+      return;
     }
+
+    // Chapter II world backdrops (Worlds VI–X)
+    buildChapterTwoWorldDecor(
+      worldId,
+      theme,
+      this.decoGroup,
+      (res) => this.track(res),
+      this.decoSpinners,
+      this.settings.graphicsPreset === 'low' || this.settings.graphicsPreset === 'medium'
+    );
   }
 
   public triggerAVEffect(ev: SimulationAudioVisualEvent): void {
@@ -1450,6 +1549,33 @@ export class SceneRenderer {
         break;
       case 'conflict':
         this.effects.spawnBurst({ x: pos.x, y: pos.y + 1.2, z: pos.z }, '#FB7185', 14, 2.2, 1.6, 0.5);
+        break;
+      case 'gravity_shift':
+        this.effects.spawnRingMaterialize(pos, '#A855F7', 'mat_ring');
+        break;
+      case 'cell_insert':
+        this.effects.spawnBurst({ x: pos.x, y: pos.y + 0.9, z: pos.z }, '#F97316', 24, 3.2, 2.6, 0.72);
+        break;
+      case 'mirror_rotate':
+        this.effects.spawnBurst({ x: pos.x, y: pos.y + 1.0, z: pos.z }, '#06B6D4', 12, 2.0, 1.2, 0.4);
+        break;
+      case 'beam_activate':
+        this.effects.spawnBurst({ x: pos.x, y: pos.y + 1.0, z: pos.z }, '#EC4899', 22, 3.0, 2.0, 0.65);
+        break;
+      case 'phase_shift':
+        this.effects.spawnBurst({ x: pos.x, y: pos.y + 0.6, z: pos.z }, '#22D3EE', 10, 2.0, 1.0, 0.35);
+        break;
+      case 'memory_collect':
+        this.effects.spawnBurst({ x: pos.x, y: pos.y + 0.9, z: pos.z }, '#10B981', 28, 3.4, 3.0, 0.85);
+        break;
+      case 'reconstruct_on':
+        this.effects.spawnBurst({ x: pos.x, y: pos.y + 0.8, z: pos.z }, '#2DD4BF', 26, 3.6, 2.5, 0.78);
+        break;
+      case 'temporal_lock_on':
+        this.effects.spawnRingMaterialize(pos, '#FDE68A', 'mat_burst');
+        break;
+      case 'reality_transform':
+        this.effects.spawnBurst({ x: pos.x, y: pos.y + 0.4, z: pos.z }, '#F59E0B', 14, 2.4, 1.4, 0.45);
         break;
     }
   }
@@ -1633,6 +1759,9 @@ export class SceneRenderer {
       }
     }
 
+    // Chapter II mechanics sync (gravity fields, live beams, mirrors, phase states, reconstructions, clues, locks, transforms)
+    this.ch2Visuals.sync(sim, this.elapsed, isScrubPreview ? 0 : Math.max(0, dt));
+
     // Floor wire glows
     for (const w of this.wireVisuals) {
       const on = sim.getSignal(w.fromId);
@@ -1659,6 +1788,12 @@ export class SceneRenderer {
         isScrubPreview ? 0 : dt,
         1
       );
+      // Special animated Eternal Echo skin shimmer (exclusive Chapter II completion reward)
+      if (this.equipped.skinId === 'skin_eternal_echo' && this.playerRig.skinMats && !this.settings.reducedMotion) {
+        const hue = (0.12 + Math.sin(this.elapsed * 0.9) * 0.35 + 1) % 1;
+        this.playerRig.skinMats.coreGlow.emissive.setHSL(hue, 0.92, 0.62);
+        this.playerRig.skinMats.visorGlow.emissive.setHSL((hue + 0.45) % 1, 0.92, 0.65);
+      }
     }
 
     // Kinematic holographic Afterimages

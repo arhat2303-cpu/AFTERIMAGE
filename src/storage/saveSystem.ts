@@ -170,6 +170,10 @@ export function createDefaultSaveData(): SaveData {
       bestInfiniteDeliveries: 0,
       terminalsDiscovered: [],
       paradoxCleared: [],
+      totalMemoryFragmentsDelivered: 0,
+      totalReconstructions: 0,
+      totalTemporalLocks: 0,
+      totalMirrorsRotated: 0,
     },
     dailyCompletedDates: [],
     lastPlayedLevelId: 'lvl_01_first_echo',
@@ -477,19 +481,34 @@ export interface AchievementCheckContext {
 }
 
 /**
- * Evaluates all 32 achievements from real gameplay stats & events.
+ * Evaluates all achievements (47 total across Chapters I & II) from real gameplay stats & events.
+ * Also unlocks exclusive Chapter II world & chapter completion cosmetics when earned.
  * Strictly prevents duplicate unlocks or duplicate coin/XP payouts.
  */
 export function evaluateAchievements(
   save: SaveData,
   ctx: AchievementCheckContext = {}
-): { nextSave: SaveData; newlyUnlocked: AchievementDef[] } {
+): { nextSave: SaveData; newlyUnlocked: AchievementDef[]; newlyUnlockedCosmetics: string[] } {
   const lp = save.levelProgress;
   const isDone = (id: string) => Boolean(lp[id]?.completed);
+  const allDone = (ids: string[]) => ids.every((id) => isDone(id));
   const totalStars = Object.values(lp).reduce((sum, r) => sum + (r.stars || 0), 0);
   const starterCount = COSMETIC_ITEMS.filter((c) => c.price === 0).length;
   const s = save.stats;
   const jc = ctx.justCompleted;
+
+  const w6 = ['lvl_21_gravity_shift', 'lvl_22_suspended_reality', 'lvl_23_inverted_protocol', 'lvl_24_gravity_convergence'];
+  const w7 = ['lvl_25_energy_transfer', 'lvl_26_reactor_sequence', 'lvl_27_temporal_assembly', 'lvl_28_critical_synchronization'];
+  const w8 = ['lvl_29_mirror_circuit', 'lvl_30_phase_walker', 'lvl_31_parallel_pathways', 'lvl_32_quantum_entanglement'];
+  const w9 = ['lvl_33_lost_memory', 'lvl_34_reconstruction', 'lvl_35_the_forgotten_sequence', 'lvl_36_archive_restoration'];
+  const w10 = ['lvl_37_temporal_lock', 'lvl_38_echo_network', 'lvl_39_reality_collapse', 'lvl_40_the_nexus_beyond'];
+  const ch2Ids = [...w6, ...w7, ...w8, ...w9, ...w10];
+  const ch2Set = new Set(ch2Ids);
+  const ch2Cleared = allDone(ch2Ids);
+  const ch2ThreeStarCount = ch2Ids.filter((id) => (lp[id]?.stars ?? 0) >= 3).length;
+  const completedCampaignCount = Object.entries(lp).filter(
+    ([id, r]) => Boolean(r?.completed) && id.startsWith('lvl_')
+  ).length;
 
   const checks: Record<string, boolean> = {
     first_echo: s.totalAfterimagesCreated >= 1,
@@ -522,9 +541,45 @@ export function evaluateAchievements(
     director_cut: s.totalReplaysWatched >= 1,
     heavy_lifter: s.totalItemsGrabbed >= 10,
     master_builder: s.totalStructuresBuilt >= 5,
-    fresh_coat: save.ownedCosmetics.length > starterCount,
+    fresh_coat: false, // updated after world/chapter milestone cosmetics below
     archivist: s.terminalsDiscovered.length >= 5,
+
+    // Chapter II: Beyond the Loop (15 achievements)
+    temporal_pioneer: isDone('lvl_21_gravity_shift'),
+    gravity_architect: allDone(w6),
+    reactor_engineer: allDone(w7),
+    quantum_traveller: allDone(w8),
+    memory_collector: (s.totalMemoryFragmentsDelivered ?? 0) >= 5,
+    archive_restorer: allDone(w9),
+    master_of_time: allDone(w10),
+    nexus_discovered: isDone('lvl_40_the_nexus_beyond'),
+    beyond_the_loop: ch2Cleared,
+    forty_chambers: completedCampaignCount >= 40,
+    perfect_synchronization: ch2ThreeStarCount >= 10,
+    echo_commander: Boolean(jc && ch2Set.has(jc.levelId) && jc.timelinesUsed >= 3),
+    reality_architect: (s.totalTemporalLocks ?? 0) + (s.totalReconstructions ?? 0) >= 6,
+    master_of_dimensions: (s.totalMirrorsRotated ?? 0) >= 8,
+    chrono_legend: totalStars >= 100,
   };
+
+  // Exclusive world & chapter completion cosmetic grants (once-only, free!)
+  const cosmeticMilestones: Array<[string, boolean]> = [
+    ['skin_gravity_phantom', checks.gravity_architect],
+    ['skin_reactor_core', checks.reactor_engineer],
+    ['skin_quantum_mirage', checks.quantum_traveller],
+    ['skin_archive_guardian', checks.archive_restorer],
+    ['trail_golden_timeline', checks.master_of_time],
+    ['skin_eternal_echo', checks.beyond_the_loop],
+  ];
+  const newlyUnlockedCosmetics: string[] = [];
+  const nextOwned = [...save.ownedCosmetics];
+  for (const [cid, earned] of cosmeticMilestones) {
+    if (earned && !nextOwned.includes(cid)) {
+      nextOwned.push(cid);
+      newlyUnlockedCosmetics.push(cid);
+    }
+  }
+  checks.fresh_coat = nextOwned.length > starterCount;
 
   const newlyUnlocked: AchievementDef[] = [];
   let bonusCoins = 0;
@@ -542,19 +597,21 @@ export function evaluateAchievements(
     }
   }
 
-  if (newlyUnlocked.length === 0) {
-    return { nextSave: save, newlyUnlocked: [] };
+  if (newlyUnlocked.length === 0 && newlyUnlockedCosmetics.length === 0) {
+    return { nextSave: save, newlyUnlocked: [], newlyUnlockedCosmetics: [] };
   }
 
   return {
-    newlyUnlocked,
     nextSave: {
       ...save,
       glitchCoins: save.glitchCoins + bonusCoins,
       xp: save.xp + bonusXp,
+      ownedCosmetics: nextOwned,
       unlockedAchievements: nextUnlocked,
       updatedAt: now,
     },
+    newlyUnlocked,
+    newlyUnlockedCosmetics,
   };
 }
 

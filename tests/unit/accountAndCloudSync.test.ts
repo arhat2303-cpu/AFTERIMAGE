@@ -137,11 +137,12 @@ describe('GlitchWorks Account, Cross-Device Cloud Sync, Wallet Security & Global
     const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     const netlifyToml = fs.readFileSync(path.join(repoRoot, 'netlify.toml'), 'utf8');
     const swJs = fs.readFileSync(path.join(repoRoot, 'public/sw.js'), 'utf8');
-    const migrationPath = path.join(
-      repoRoot,
-      'netlify/database/migrations/20261204120000_init_glitchworks_accounts/migration.sql'
-    );
-    const migrationSql = fs.readFileSync(migrationPath, 'utf8');
+    const migrationsDir = path.join(repoRoot, 'netlify/database/migrations');
+    const migrationSql = fs
+      .readdirSync(migrationsDir)
+      .sort()
+      .map((dir) => fs.readFileSync(path.join(migrationsDir, dir, 'migration.sql'), 'utf8'))
+      .join('\n');
 
     // Official Netlify native packages installed; Supabase completely removed
     expect(pkgJson.dependencies['@netlify/database']).toBeTruthy();
@@ -1381,7 +1382,7 @@ describe('GlitchWorks Account, Cross-Device Cloud Sync, Wallet Security & Global
         (m.container.querySelector('[data-testid="tab-lb-personal"]') as HTMLButtonElement).click();
       });
       expect(m.container.querySelector('[data-testid="lb-personal-panel"]')?.textContent).toContain(
-        '20 Chambers'
+        '40 Chambers'
       );
 
       act(() => {

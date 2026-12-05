@@ -30,6 +30,10 @@ export interface CosmeticItem {
   skin?: RobotSkinPalette;
   paletteColors?: string[];
   glyph?: string;
+  /** Optional Chapter/World milestone that grants this cosmetic free on completion. */
+  rewardHint?: string;
+  /** Marks animated/reactive cosmetics such as Eternal Echo. */
+  animated?: boolean;
 }
 
 export const COSMETIC_ITEMS: CosmeticItem[] = [
@@ -264,6 +268,110 @@ export const COSMETIC_ITEMS: CosmeticItem[] = [
       iridescent: true,
     },
   },
+  // ---------- 5 Chapter II Exclusive Robot Skins ----------
+  {
+    id: 'skin_gravity_phantom',
+    category: 'skin',
+    name: 'Gravity Phantom',
+    description: 'Zero-G ultraviolet composite — unlocked by completing World VI: The Gravity Nexus.',
+    price: 360,
+    swatch: '#A855F7',
+    swatchSecondary: '#1E1038',
+    rewardHint: 'World VI Completion Reward',
+    skin: {
+      body: '#2E1A57',
+      secondary: '#A855F7',
+      joints: '#0F0820',
+      visorBg: '#090414',
+      visorGlow: '#C084FC',
+      coreGlow: '#A855F7',
+      metalness: 0.72,
+      roughness: 0.18,
+    },
+  },
+  {
+    id: 'skin_reactor_core',
+    category: 'skin',
+    name: 'Reactor Core',
+    description: 'Thermal tungsten armor forged in World VII — unlocked by clearing The Chrono Reactor.',
+    price: 420,
+    swatch: '#F97316',
+    swatchSecondary: '#FBBF24',
+    rewardHint: 'World VII Completion Reward',
+    skin: {
+      body: '#29201B',
+      secondary: '#F97316',
+      joints: '#140F0D',
+      visorBg: '#120A05',
+      visorGlow: '#FBBF24',
+      coreGlow: '#F97316',
+      metalness: 0.85,
+      roughness: 0.22,
+    },
+  },
+  {
+    id: 'skin_quantum_mirage',
+    category: 'skin',
+    name: 'Quantum Mirage',
+    description: 'Dual-phase cyan & magenta reflective plating — unlocked by clearing World VIII.',
+    price: 480,
+    swatch: '#06B6D4',
+    swatchSecondary: '#EC4899',
+    rewardHint: 'World VIII Completion Reward',
+    skin: {
+      body: '#0F2E42',
+      secondary: '#EC4899',
+      joints: '#081826',
+      visorBg: '#040F1C',
+      visorGlow: '#06B6D4',
+      coreGlow: '#EC4899',
+      metalness: 0.9,
+      roughness: 0.08,
+      iridescent: true,
+    },
+  },
+  {
+    id: 'skin_archive_guardian',
+    category: 'skin',
+    name: 'Archive Guardian',
+    description: 'Ancient obsidian frame etched with emerald telemetry — unlocked by clearing World IX.',
+    price: 520,
+    swatch: '#10B981',
+    swatchSecondary: '#2DD4BF',
+    rewardHint: 'World IX Completion Reward',
+    skin: {
+      body: '#0F2621',
+      secondary: '#10B981',
+      joints: '#071411',
+      visorBg: '#040D0B',
+      visorGlow: '#2DD4BF',
+      coreGlow: '#10B981',
+      metalness: 0.75,
+      roughness: 0.2,
+    },
+  },
+  {
+    id: 'skin_eternal_echo',
+    category: 'skin',
+    name: 'Eternal Echo',
+    description: 'Special animated prismatic chassis cycling through cosmic wavelengths — awarded for completing Chapter II: Beyond the Loop.',
+    price: 900,
+    swatch: '#FDE68A',
+    swatchSecondary: '#A855F7',
+    rewardHint: 'Chapter II Completion Reward',
+    animated: true,
+    skin: {
+      body: '#F8F5FF',
+      secondary: '#F59E0B',
+      joints: '#1E1535',
+      visorBg: '#070512',
+      visorGlow: '#FDE68A',
+      coreGlow: '#A78BFA',
+      metalness: 0.92,
+      roughness: 0.06,
+      iridescent: true,
+    },
+  },
 
   // ---------- Afterimage Colour Palettes ----------
   {
@@ -340,6 +448,48 @@ export const COSMETIC_ITEMS: CosmeticItem[] = [
     price: 340,
     swatch: '#FBBF24',
   },
+  {
+    id: 'trail_gravity_distortion',
+    category: 'trail',
+    name: 'Gravity Distortion',
+    description: 'Rising violet zero-G eddies drifting upward from each step.',
+    price: 240,
+    swatch: '#A855F7',
+  },
+  {
+    id: 'trail_plasma_reactor',
+    category: 'trail',
+    name: 'Plasma Reactor',
+    description: 'Superheated industrial amber sparks pulled from World VII turbines.',
+    price: 280,
+    swatch: '#F97316',
+  },
+  {
+    id: 'trail_quantum_ribbon',
+    category: 'trail',
+    name: 'Quantum Ribbon',
+    description: 'Alternating cyan and magenta phase-braided holographic ribbon.',
+    price: 320,
+    swatch: '#06B6D4',
+    swatchSecondary: '#EC4899',
+  },
+  {
+    id: 'trail_fragmented_memory',
+    category: 'trail',
+    name: 'Fragmented Memory',
+    description: 'Crystalline emerald archive motes suspended in digital time.',
+    price: 360,
+    swatch: '#10B981',
+  },
+  {
+    id: 'trail_golden_timeline',
+    category: 'trail',
+    name: 'Golden Timeline',
+    description: 'Luminous astral gold threads — unlocked by clearing World X: The Temporal Frontier.',
+    price: 450,
+    swatch: '#FDE68A',
+    rewardHint: 'World X Completion Reward',
+  },
 
   // ---------- Reset Wave Effects ----------
   {
@@ -373,6 +523,46 @@ export const COSMETIC_ITEMS: CosmeticItem[] = [
     description: 'Refreshing emerald scan-pulse sweeping the chamber.',
     price: 220,
     swatch: '#34D399',
+  },
+  {
+    id: 'reset_gravity_collapse',
+    category: 'resetEffect',
+    name: 'Gravity Collapse',
+    description: 'Implosive ultraviolet distortion ring born in the Gravity Nexus.',
+    price: 220,
+    swatch: '#A855F7',
+  },
+  {
+    id: 'reset_reactor_pulse',
+    category: 'resetEffect',
+    name: 'Reactor Pulse',
+    description: 'Thermal orange overload wave radiating outward at reset.',
+    price: 250,
+    swatch: '#F97316',
+  },
+  {
+    id: 'reset_quantum_fracture',
+    category: 'resetEffect',
+    name: 'Quantum Fracture',
+    description: 'Dual-phase magenta mirage ripple splitting the air.',
+    price: 290,
+    swatch: '#EC4899',
+  },
+  {
+    id: 'reset_archive_reconstruction',
+    category: 'resetEffect',
+    name: 'Archive Reconstruction',
+    description: 'Emerald restoration wave reassembling shattered records.',
+    price: 320,
+    swatch: '#10B981',
+  },
+  {
+    id: 'reset_temporal_convergence',
+    category: 'resetEffect',
+    name: 'Temporal Convergence',
+    description: 'Radiant golden clockwork shockwave echoing across the Frontier.',
+    price: 400,
+    swatch: '#FDE68A',
   },
 
   // ---------- Materialization Effects ----------

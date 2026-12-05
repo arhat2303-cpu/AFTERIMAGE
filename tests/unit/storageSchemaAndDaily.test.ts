@@ -88,7 +88,7 @@ describe('Save System, Currency Transactions & Achievements', () => {
   });
 
   it('awards each unlocked achievement strictly once (no duplicate reward payout)', () => {
-    expect(ACHIEVEMENTS.length).toBe(32);
+    expect(ACHIEVEMENTS.length).toBe(47);
 
     const save = createDefaultSaveData();
     save.stats.totalAfterimagesCreated = 1;

@@ -99,13 +99,13 @@ describe('AFTERIMAGE — Premium Main Menu Redesign & GlitchWorks Branding', () 
     expect(remWinSpy.mock.calls.length).toBeGreaterThanOrEqual(addWinSpy.mock.calls.length);
   });
 
-  it('reads genuine live player stats (actual 20 campaign chambers, rank, GlitchCoins) and updates dynamically', () => {
+  it('reads genuine live player stats (actual 40 campaign chambers, rank, GlitchCoins) and updates dynamically', () => {
     const { container, root } = mountElement(React.createElement(MainMenuScreen));
 
     const defaultRank = getRankForXp(0).current.name.toUpperCase();
     const statsRow = container.querySelector('[data-testid="menu-stats-row"]');
     expect(statsRow?.textContent).toContain(`0/${CAMPAIGN_LEVELS.length} CHAMBERS`);
-    expect(CAMPAIGN_LEVELS.length).toBe(20);
+    expect(CAMPAIGN_LEVELS.length).toBe(40);
     expect(statsRow?.textContent).toContain(defaultRank);
     expect(statsRow?.textContent).toContain('0 GC');
 
@@ -128,7 +128,7 @@ describe('AFTERIMAGE — Premium Main Menu Redesign & GlitchWorks Branding', () 
     });
 
     const updatedRank = getRankForXp(680).current.name.toUpperCase();
-    expect(statsRow?.textContent).toContain('4/20 CHAMBERS');
+    expect(statsRow?.textContent).toContain('4/40 CHAMBERS');
     expect(statsRow?.textContent).toContain(updatedRank);
     expect(statsRow?.textContent).toContain('425 GC');
 

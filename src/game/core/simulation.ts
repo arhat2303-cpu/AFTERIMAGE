@@ -26,6 +26,8 @@ import type {
   ActorRuntimeState,
   AnimationState,
   BarrierRuntimeState,
+  BeamReceiverRuntimeState,
+  BeamSegmentRuntime,
   BridgeRuntimeState,
   DoorRuntimeState,
   DynamicItemKind,
@@ -33,22 +35,28 @@ import type {
   ElevatorRuntimeState,
   GameMode,
   GeneratorRuntimeState,
+  GravityZoneRuntimeState,
   InputState,
   InteractionPrompt,
   LevelDefinition,
   LogicGateRuntimeState,
+  MirrorRuntimeState,
   MovingPlatformRuntimeState,
+  PhaseBlockRuntimeState,
   PlateRuntimeState,
   ProcessorRuntimeState,
   ReceiverRuntimeState,
+  ReconstructionRuntimeState,
   RecordedEvent,
   RotatingPlatformRuntimeState,
   SimulationAudioVisualEvent,
   SocketRuntimeState,
   SwitchRuntimeState,
+  TemporalLockRuntimeState,
   TimelineConflict,
   TimelineConflictCode,
   TimelineRecording,
+  TransformingBlockRuntimeState,
   Vec3,
   WorldHudSnapshot,
 } from '@/game/core/types';
@@ -58,6 +66,7 @@ import {
   type SolidBoxCollider,
 } from '@/game/physics/collision';
 import { collectEventsForTick, sampleTimelinePose } from '@/game/playback/playback';
+import { DEFAULT_MIRROR_ANGLES_DEG, getMirrorAngleRad, tracePuzzleBeams } from '@/game/puzzles/beamTracer';
 import { evaluateCondition, stepLogicGates } from '@/game/puzzles/logicEvaluator';
 import { TimelineRecorder, cloneRecording } from '@/game/recording/recorder';
 import { TimelineManager } from '@/game/timeline/timelineManager';
@@ -115,6 +124,15 @@ export class WorldSimulation {
   public processors: Map<string, ProcessorRuntimeState> = new Map();
   public sockets: Map<string, SocketRuntimeState> = new Map();
   public items: Map<string, DynamicItemRuntimeState> = new Map();
+  public gravityZones: Map<string, GravityZoneRuntimeState> = new Map();
+  public mirrors: Map<string, MirrorRuntimeState> = new Map();
+  public beamReceivers: Map<string, BeamReceiverRuntimeState> = new Map();
+  public beamSegments: BeamSegmentRuntime[] = [];
+  public phaseBlocks: Map<string, PhaseBlockRuntimeState> = new Map();
+  public reconstructions: Map<string, ReconstructionRuntimeState> = new Map();
+  public temporalLocks: Map<string, TemporalLockRuntimeState> = new Map();
+  public transformingBlocks: Map<string, TransformingBlockRuntimeState> = new Map();
+  private transparentGlassIds: Set<string> = new Set();
 
   public conflicts: TimelineConflict[] = [];
   public avEvents: SimulationAudioVisualEvent[] = [];
@@ -128,6 +146,10 @@ export class WorldSimulation {
     itemsGrabbed: 0,
     structuresBuilt: 0,
     conflictsTriggered: 0,
+    memoryFragmentsDelivered: 0,
+    reconstructionsTriggered: 0,
+    temporalLocksActivated: 0,
+    mirrorsRotated: 0,
   };
 
   private executedEventIds: Set<string> = new Set();
@@ -348,6 +370,89 @@ export class WorldSimulation {
       });
     }
 
+    this.transparentGlassIds.clear();
+    for (const b of this.level.blocks) {
+      if (b.kind === 'glass') this.transparentGlassIds.add(b.id);
+    }
+
+    this.gravityZones.clear();
+    for (const gz of this.level.gravityZones ?? []) {
+      this.gravityZones.set(gz.id, { id: gz.id, active: !gz.condition });
+    }
+
+    this.mirrors.clear();
+    for (const m of this.level.mirrors ?? []) {
+      const idx = m.initialAngleIndex ?? 0;
+      this.mirrors.set(m.id, {
+        id: m.id,
+        angleIndex: idx,
+        angleRad: getMirrorAngleRad(m, idx),
+        position: cloneVec3(m.position),
+        t: 0,
+        locked: false,
+      });
+    }
+
+    this.beamReceivers.clear();
+    for (const br of this.level.beamReceivers ?? []) {
+      this.beamReceivers.set(br.id, { id: br.id, active: false });
+    }
+    this.beamSegments = [];
+
+    this.phaseBlocks.clear();
+    for (const pb of this.level.phaseBlocks ?? []) {
+      const initSolid = pb.condition ? Boolean(pb.invert) : !pb.invert;
+      this.phaseBlocks.set(pb.id, {
+        id: pb.id,
+        solid: initSolid,
+        opacity: initSolid ? 1 : 0.16,
+        locked: false,
+      });
+    }
+
+    this.reconstructions.clear();
+    for (const rc of this.level.reconstructions ?? []) {
+      this.reconstructions.set(rc.id, {
+        id: rc.id,
+        active: false,
+        progress: 0,
+        locked: false,
+      });
+    }
+
+    this.temporalLocks.clear();
+    for (const tl of this.level.temporalLocks ?? []) {
+      this.temporalLocks.set(tl.id, {
+        id: tl.id,
+        active: false,
+        remainingTicks: 0,
+      });
+    }
+
+    this.transformingBlocks.clear();
+    for (const tb of this.level.transformingBlocks ?? []) {
+      const s0 = tb.states[0] ?? {
+        position: { x: 0, y: -10, z: 0 },
+        size: { x: 1, y: 1, z: 1 },
+        solid: false,
+      };
+      const offsetTicks = Math.max(0, Math.round((tb.phaseOffsetSeconds ?? 0) * SIM_HZ));
+      const periodTicks = Math.max(30, Math.round(tb.intervalSeconds * SIM_HZ));
+      const idx = tb.states.length > 0 ? Math.floor(offsetTicks / periodTicks) % tb.states.length : 0;
+      const stDef = tb.states[idx] ?? s0;
+      this.transformingBlocks.set(tb.id, {
+        id: tb.id,
+        stateIndex: idx,
+        position: cloneVec3(stDef.position),
+        size: cloneVec3(stDef.size),
+        rotationY: stDef.rotationY ?? 0,
+        solid: stDef.solid !== false,
+        warning: false,
+        locked: false,
+        elapsedTicks: offsetTicks,
+      });
+    }
+
     // Spawn kinematic Afterimage actors synced to tick 0
     this.syncAfterimagesList();
     this.updateAfterimagesAtTick(0);
@@ -355,6 +460,11 @@ export class WorldSimulation {
     // Evaluate initial world signals & build colliders
     this.evaluatePlatesAndSignals(false);
     this.rebuildColliders();
+    this.updatePuzzleBeams(false);
+    if ((this.level.beamEmitters?.length ?? 0) > 0) {
+      this.evaluatePlatesAndSignals(false);
+      this.rebuildColliders();
+    }
 
     // Capture player spawn snapshot at tick 0
     if (!this.replayOnly) {
@@ -563,6 +673,7 @@ export class WorldSimulation {
         animPhase: this.player.animPhase,
         grounded: this.player.grounded,
         carryingId: this.player.carryingId,
+        gravityFlipped: this.player.gravityFlipped,
       });
       this.currentPrompt = this.computeInteractionPrompt();
     }
@@ -630,6 +741,7 @@ export class WorldSimulation {
       actor.position.z = pose.position.z;
       actor.yaw = pose.yaw;
       actor.grounded = pose.grounded;
+      actor.gravityFlipped = pose.gravityFlipped;
       // Reflect TRUE owned carrying state (so if a grab conflicted, ghost animates honestly!)
       const actuallyCarrying = actor.carryingId !== null;
       if (!actuallyCarrying && pose.animState.startsWith('carry_')) {
@@ -740,8 +852,38 @@ export class WorldSimulation {
       p.jumpBufferTicks--;
     }
 
+    // Evaluate active gravity zone affecting live player
+    const centerY = p.position.y + PLAYER_HEIGHT * 0.5;
+    let activeZoneMode: 'none' | 'inverted' | 'lift' | 'low_g' = 'none';
+    let liftSpeed = 7.2;
+    let liftTargetY = p.position.y + 4;
+    for (const gz of this.level.gravityZones ?? []) {
+      const gst = this.gravityZones.get(gz.id);
+      if (!gst?.active) continue;
+      if (
+        Math.abs(p.position.x - gz.position.x) <= gz.size.x * 0.5 &&
+        Math.abs(p.position.z - gz.position.z) <= gz.size.z * 0.5 &&
+        centerY >= gz.position.y - gz.size.y * 0.5 - 0.15 &&
+        centerY <= gz.position.y + gz.size.y * 0.5 + 0.15
+      ) {
+        activeZoneMode = gz.mode;
+        if (gz.mode === 'lift') {
+          liftSpeed = gz.liftSpeed ?? 7.2;
+          liftTargetY = gz.targetY ?? gz.position.y + gz.size.y * 0.5 - 0.25;
+        }
+        break;
+      }
+    }
+    const wasFlipped = Boolean(p.gravityFlipped);
+    const isFlipped = activeZoneMode === 'inverted';
+    p.gravityFlipped = isFlipped;
+    p.inLowGravity = activeZoneMode === 'low_g' || activeZoneMode === 'lift';
+    if (isFlipped !== wasFlipped) {
+      this.emitAV({ type: 'gravity_shift', position: cloneVec3(p.position) });
+    }
+
     if (p.jumpBufferTicks > 0 && p.coyoteTicks > 0) {
-      p.velocity.y = PLAYER_JUMP_VELOCITY;
+      p.velocity.y = isFlipped ? -PLAYER_JUMP_VELOCITY * 0.92 : PLAYER_JUMP_VELOCITY;
       p.grounded = false;
       p.coyoteTicks = 0;
       p.jumpBufferTicks = 0;
@@ -750,8 +892,25 @@ export class WorldSimulation {
       this.emitAV({ type: 'jump', position: cloneVec3(p.position) });
     }
 
-    // Gravity
-    p.velocity.y = Math.max(-PLAYER_MAX_FALL_SPEED, p.velocity.y - PLAYER_GRAVITY * FIXED_DT);
+    // Gravity (normal, inverted, lift column, or low-gravity)
+    if (activeZoneMode === 'inverted') {
+      p.velocity.y = Math.min(PLAYER_MAX_FALL_SPEED, p.velocity.y + PLAYER_GRAVITY * FIXED_DT);
+    } else if (activeZoneMode === 'lift') {
+      const dy = liftTargetY - p.position.y;
+      if (dy > 0.12) {
+        p.velocity.y = Math.min(liftSpeed, Math.max(p.velocity.y + 22 * FIXED_DT, Math.min(liftSpeed, dy * 6)));
+      } else if (dy < -0.15) {
+        p.velocity.y = Math.max(-4, dy * 4);
+      } else {
+        p.velocity.y = 0;
+        p.position.y = liftTargetY;
+        p.grounded = true;
+      }
+    } else if (activeZoneMode === 'low_g') {
+      p.velocity.y = Math.max(-PLAYER_MAX_FALL_SPEED * 0.65, p.velocity.y - PLAYER_GRAVITY * 0.44 * FIXED_DT);
+    } else {
+      p.velocity.y = Math.max(-PLAYER_MAX_FALL_SPEED, p.velocity.y - PLAYER_GRAVITY * FIXED_DT);
+    }
 
     // Integrate tentative position
     const wasGrounded = p.grounded;
@@ -773,16 +932,41 @@ export class WorldSimulation {
 
     p.position = resolved.position;
     p.velocity = resolved.velocity;
-    p.grounded = resolved.grounded;
+    p.grounded = activeZoneMode === 'lift' && Math.abs(liftTargetY - p.position.y) <= 0.16 ? true : resolved.grounded;
     p.platformId = resolved.supportId;
 
-    if (!wasGrounded && p.grounded && preVy < -3.5) {
+    // In inverted gravity, snap cleanly to overhead ceiling decks so players walk upside-down smoothly
+    if (isFlipped) {
+      let ceilingGrounded = false;
+      const topY = p.position.y + PLAYER_HEIGHT;
+      for (let i = 0; i < this.colliders.length; i++) {
+        const box = this.colliders[i];
+        if (box.kind === 'door' || box.kind === 'barrier') continue;
+        const dx = p.position.x - box.cx;
+        const dz = p.position.z - box.cz;
+        if (Math.abs(dx) > box.hx + PLAYER_RADIUS * 0.6 || Math.abs(dz) > box.hz + PLAYER_RADIUS * 0.6) {
+          continue;
+        }
+        const boxBottom = box.cy - box.hy;
+        const pen = topY - boxBottom;
+        if (pen >= -0.08 && pen <= 0.58 && preVy >= -0.6) {
+          p.position.y = boxBottom - PLAYER_HEIGHT;
+          if (p.velocity.y > 0) p.velocity.y = 0;
+          ceilingGrounded = true;
+          p.platformId = box.id;
+          break;
+        }
+      }
+      p.grounded = ceilingGrounded;
+    }
+
+    if (!wasGrounded && p.grounded && Math.abs(preVy) > 3.5) {
       p.landTimer = 0.16;
       this.emitAV({ type: 'land', position: cloneVec3(p.position), value: Math.abs(preVy) });
     }
 
-    // Fall safety rescue back to spawn without breaking loop
-    if (p.position.y < this.level.fallResetY) {
+    // Fall / runaway ceiling safety rescue back to spawn without breaking loop
+    if (p.position.y < this.level.fallResetY || p.position.y > 45) {
       p.position = cloneVec3(this.level.spawn);
       p.velocity = { x: 0, y: 0, z: 0 };
       p.grounded = false;
@@ -946,6 +1130,34 @@ export class WorldSimulation {
         this.recorder.recordEvent(this.tick, 'interact_switch', bestSwitch.id, p.position);
       }
       return;
+    }
+
+    // 2b. Nearest rotatable mirror
+    for (const mDef of this.level.mirrors ?? []) {
+      if (mDef.rotatable === false) continue;
+      const mSt = this.mirrors.get(mDef.id);
+      if (!mSt) continue;
+      const d = dist3({ x: p.position.x, y: p.position.y + 0.8, z: p.position.z }, mSt.position);
+      if (d <= MAX_INTERACT_REACH) {
+        p.interactTimer = 0.22;
+        if (this.rotateMirror(mDef.id, p.id, toggledThisTick)) {
+          this.lastLoopStats.mirrorsRotated += 1;
+          this.recorder.recordEvent(this.tick, 'rotate_mirror', mDef.id, p.position);
+        }
+        return;
+      }
+    }
+
+    // 2c. Nearest Temporal Lock pedestal
+    for (const tlDef of this.level.temporalLocks ?? []) {
+      const d = dist3({ x: p.position.x, y: p.position.y + 0.8, z: p.position.z }, tlDef.position);
+      if (d <= MAX_INTERACT_REACH) {
+        p.interactTimer = 0.25;
+        this.activateTemporalLock(tlDef.id);
+        this.lastLoopStats.temporalLocksActivated += 1;
+        this.recorder.recordEvent(this.tick, 'temporal_lock', tlDef.id, p.position);
+        return;
+      }
     }
 
     // 3. Nearest resource generator
@@ -1145,6 +1357,91 @@ export class WorldSimulation {
         }
         break;
       }
+      case 'rotate_mirror': {
+        if (!ev.targetId) return;
+        const mDef = (this.level.mirrors ?? []).find((m) => m.id === ev.targetId);
+        const mSt = this.mirrors.get(ev.targetId);
+        if (!mDef || !mSt) return;
+        const d = dist3({ x: actor.position.x, y: actor.position.y + 0.8, z: actor.position.z }, mSt.position);
+        if (d > MAX_PLAYBACK_REACH + 0.5) {
+          this.recordConflict(
+            timeline,
+            ev,
+            'TARGET_UNAVAILABLE',
+            `${timeline.name} could not reach mirror ${mDef.label ?? mDef.id}.`
+          );
+          return;
+        }
+        if (toggledThisTick.has(`mirror:${mDef.id}`)) {
+          this.recordConflict(
+            timeline,
+            ev,
+            'SIMULTANEOUS_TOGGLE',
+            `${timeline.name} rotated ${mDef.label ?? mDef.id} on the same tick as another timeline.`,
+            toggledThisTick.get(`mirror:${mDef.id}`)
+          );
+          return;
+        }
+        actor.interactTimer = 0.22;
+        this.rotateMirror(mDef.id, timeline.id, toggledThisTick);
+        break;
+      }
+      case 'temporal_lock': {
+        if (!ev.targetId) return;
+        const tlDef = (this.level.temporalLocks ?? []).find((t) => t.id === ev.targetId);
+        if (!tlDef) return;
+        const d = dist3({ x: actor.position.x, y: actor.position.y + 0.8, z: actor.position.z }, tlDef.position);
+        if (d > MAX_PLAYBACK_REACH) {
+          this.recordConflict(
+            timeline,
+            ev,
+            'TARGET_UNAVAILABLE',
+            `${timeline.name} could not reach temporal lock ${tlDef.label ?? tlDef.id}.`
+          );
+          return;
+        }
+        actor.interactTimer = 0.25;
+        this.activateTemporalLock(tlDef.id);
+        break;
+      }
+    }
+  }
+
+  public isTargetTemporallyLocked(targetId: string): boolean {
+    for (const def of this.level.temporalLocks ?? []) {
+      if (!def.targetIds.includes(targetId)) continue;
+      const st = this.temporalLocks.get(def.id);
+      if (st?.active) return true;
+    }
+    return false;
+  }
+
+  private rotateMirror(
+    mirrorId: string,
+    actorId: string,
+    toggledThisTick: Map<string, string>
+  ): boolean {
+    const def = (this.level.mirrors ?? []).find((m) => m.id === mirrorId);
+    const st = this.mirrors.get(mirrorId);
+    if (!def || !st || def.rotatable === false) return false;
+    if (this.isTargetTemporallyLocked(mirrorId)) return false;
+    const angles = def.anglesDeg && def.anglesDeg.length > 0 ? def.anglesDeg : DEFAULT_MIRROR_ANGLES_DEG;
+    st.angleIndex = (st.angleIndex + 1) % angles.length;
+    st.angleRad = getMirrorAngleRad(def, st.angleIndex);
+    toggledThisTick.set(`mirror:${mirrorId}`, actorId);
+    this.emitAV({ type: 'mirror_rotate', position: cloneVec3(st.position), detail: mirrorId });
+    return true;
+  }
+
+  private activateTemporalLock(lockId: string): void {
+    const def = (this.level.temporalLocks ?? []).find((t) => t.id === lockId);
+    const st = this.temporalLocks.get(lockId);
+    if (!def || !st) return;
+    const wasActive = st.active;
+    st.active = true;
+    st.remainingTicks = Math.max(30, Math.round(def.durationSeconds * SIM_HZ));
+    if (!wasActive) {
+      this.emitAV({ type: 'temporal_lock_on', position: cloneVec3(def.position), detail: lockId });
     }
   }
 
@@ -1313,7 +1610,14 @@ export class WorldSimulation {
       actor.carryingId = null;
       st.active = true;
       st.itemId = item.id;
-      this.emitAV({ type: 'socket_insert', position: cloneVec3(recDef.position), detail: targetId });
+      if (item.kind === 'energy_cell') {
+        this.emitAV({ type: 'cell_insert', position: cloneVec3(recDef.position), detail: targetId });
+      } else if (item.kind === 'memory_fragment') {
+        this.lastLoopStats.memoryFragmentsDelivered += 1;
+        this.emitAV({ type: 'memory_collect', position: cloneVec3(recDef.position), detail: targetId });
+      } else {
+        this.emitAV({ type: 'socket_insert', position: cloneVec3(recDef.position), detail: targetId });
+      }
       return true;
     }
 
@@ -1386,9 +1690,34 @@ export class WorldSimulation {
   }
 
   private stepTimersAndMachines(): void {
-    // Timed switches countdown
+    // Temporal locks countdown & optional wire-powered state
+    for (const def of this.level.temporalLocks ?? []) {
+      const st = this.temporalLocks.get(def.id)!;
+      const condActive =
+        def.condition !== undefined &&
+        evaluateCondition(def.condition, this.getSignalBound, this.logicGates, undefined, this.tick);
+      if (condActive) {
+        if (!st.active) {
+          this.lastLoopStats.temporalLocksActivated += 1;
+          this.emitAV({ type: 'temporal_lock_on', position: cloneVec3(def.position), detail: def.id });
+        }
+        st.active = true;
+      } else if (st.remainingTicks > 0) {
+        st.remainingTicks -= 1;
+        st.active = st.remainingTicks > 0;
+        if (!st.active) {
+          this.emitAV({ type: 'temporal_lock_off', position: cloneVec3(def.position), detail: def.id });
+        }
+      } else if (st.active) {
+        st.active = false;
+        this.emitAV({ type: 'temporal_lock_off', position: cloneVec3(def.position), detail: def.id });
+      }
+    }
+
+    // Timed switches countdown (pauses cleanly when frozen by a Temporal Lock)
     for (const def of this.level.switches) {
       if (def.kind !== 'timed') continue;
+      if (this.isTargetTemporallyLocked(def.id)) continue;
       const st = this.switches.get(def.id)!;
       if (st.active && st.remainingTicks > 0) {
         st.remainingTicks -= 1;
@@ -1536,10 +1865,11 @@ export class WorldSimulation {
   }
 
   private stepPlatforms(): void {
-    // Moving platforms
+    // Moving platforms (frozen in place when covered by an active Temporal Lock)
     for (const def of this.level.movingPlatforms) {
       const st = this.movingPlatforms.get(def.id)!;
       st.prevPosition = cloneVec3(st.position);
+      if (this.isTargetTemporallyLocked(def.id)) continue;
       const active =
         !def.condition ||
         evaluateCondition(def.condition, this.getSignalBound, this.logicGates, undefined, this.tick);
@@ -1580,6 +1910,7 @@ export class WorldSimulation {
     for (const def of this.level.elevators) {
       const st = this.elevators.get(def.id)!;
       st.prevPosition = cloneVec3(st.position);
+      if (this.isTargetTemporallyLocked(def.id)) continue;
       const active =
         !def.condition ||
         evaluateCondition(def.condition, this.getSignalBound, this.logicGates, undefined, this.tick);
@@ -1596,12 +1927,57 @@ export class WorldSimulation {
     for (const def of this.level.rotatingPlatforms) {
       const st = this.rotatingPlatforms.get(def.id)!;
       st.prevAngle = st.angle;
+      if (this.isTargetTemporallyLocked(def.id)) continue;
       const active =
         !def.condition ||
         evaluateCondition(def.condition, this.getSignalBound, this.logicGates, undefined, this.tick);
       st.active = active;
       if (active) {
         st.angle += def.angularSpeed * FIXED_DT;
+      }
+    }
+
+    // Powered sliding mirrors
+    for (const def of this.level.mirrors ?? []) {
+      const st = this.mirrors.get(def.id)!;
+      const locked = this.isTargetTemporallyLocked(def.id);
+      st.locked = locked;
+      if (!def.slideEnd || locked) continue;
+      const active =
+        !def.slideCondition ||
+        evaluateCondition(def.slideCondition, this.getSignalBound, this.logicGates, undefined, this.tick);
+      const dist = Math.max(0.01, dist3(def.position, def.slideEnd));
+      const dtT = ((def.slideSpeed ?? 4.5) * FIXED_DT) / dist;
+      const target = active ? 1 : 0;
+      if (st.t < target) st.t = Math.min(target, st.t + dtT);
+      else if (st.t > target) st.t = Math.max(target, st.t - dtT);
+      st.position.x = def.position.x + (def.slideEnd.x - def.position.x) * st.t;
+      st.position.y = def.position.y + (def.slideEnd.y - def.position.y) * st.t;
+      st.position.z = def.position.z + (def.slideEnd.z - def.position.z) * st.t;
+    }
+
+    // Deterministic transforming environmental structures (World X: Reality Collapse)
+    for (const def of this.level.transformingBlocks ?? []) {
+      const st = this.transformingBlocks.get(def.id)!;
+      const locked = this.isTargetTemporallyLocked(def.id);
+      st.locked = locked;
+      if (locked || def.states.length === 0) {
+        st.warning = false;
+        continue;
+      }
+      st.elapsedTicks += 1;
+      const periodTicks = Math.max(30, Math.round(def.intervalSeconds * SIM_HZ));
+      const posInPeriod = st.elapsedTicks % periodTicks;
+      const nextIdx = Math.floor(st.elapsedTicks / periodTicks) % def.states.length;
+      st.warning = periodTicks - posInPeriod <= Math.round(1.1 * SIM_HZ);
+      if (nextIdx !== st.stateIndex) {
+        st.stateIndex = nextIdx;
+        const target = def.states[nextIdx];
+        st.position = cloneVec3(target.position);
+        st.size = cloneVec3(target.size);
+        st.rotationY = target.rotationY ?? 0;
+        st.solid = target.solid !== false;
+        this.emitAV({ type: 'reality_transform', position: cloneVec3(st.position), detail: def.id });
       }
     }
   }
@@ -1619,6 +1995,14 @@ export class WorldSimulation {
     if (gate) return gate.output;
     const proc = this.processors.get(id);
     if (proc) return proc.completedCount > 0;
+    const br = this.beamReceivers.get(id);
+    if (br) return br.active;
+    const rc = this.reconstructions.get(id);
+    if (rc) return rc.active;
+    const tl = this.temporalLocks.get(id);
+    if (tl) return tl.active;
+    const gz = this.gravityZones.get(id);
+    if (gz) return gz.active;
     return false;
   };
 
@@ -1634,12 +2018,17 @@ export class WorldSimulation {
       let count = 0;
 
       if (!def.requireItem) {
+        const yMatch = (actorY: number) =>
+          def.inverted
+            ? Math.abs(actorY + PLAYER_HEIGHT - def.position.y) <= 0.85 ||
+              Math.abs(actorY - def.position.y) <= 0.85
+            : Math.abs(actorY - def.position.y) <= 0.75;
         if (
           !this.replayOnly &&
           this.player.visible &&
           Math.abs(this.player.position.x - def.position.x) <= half &&
           Math.abs(this.player.position.z - def.position.z) <= half &&
-          Math.abs(this.player.position.y - def.position.y) <= 0.75
+          yMatch(this.player.position.y)
         ) {
           count += 1;
         }
@@ -1648,7 +2037,7 @@ export class WorldSimulation {
           if (
             Math.abs(ghost.position.x - def.position.x) <= half &&
             Math.abs(ghost.position.z - def.position.z) <= half &&
-            Math.abs(ghost.position.y - def.position.y) <= 0.75
+            yMatch(ghost.position.y)
           ) {
             count += 1;
           }
@@ -1681,45 +2070,104 @@ export class WorldSimulation {
       }
     }
 
-    // 2. Logic gates (AND, OR, NOT, XOR, SEQUENTIAL, SIMULTANEOUS, TIMED_HOLD)
+    // 2. Update gravity zones, phase blocks, reconstruction stations & puzzle beams
+    for (const gz of this.level.gravityZones ?? []) {
+      const gst = this.gravityZones.get(gz.id)!;
+      gst.active =
+        !gz.condition ||
+        evaluateCondition(gz.condition, this.getSignalBound, this.logicGates, undefined, this.tick);
+    }
+
+    let phaseChanged = false;
+    for (const pb of this.level.phaseBlocks ?? []) {
+      const pst = this.phaseBlocks.get(pb.id)!;
+      pst.locked = this.isTargetTemporallyLocked(pb.id);
+      if (!pst.locked) {
+        const cond =
+          !pb.condition ||
+          evaluateCondition(pb.condition, this.getSignalBound, this.logicGates, undefined, this.tick);
+        const nextSolid = pb.invert ? !cond : cond;
+        if (emitAudio && nextSolid !== pst.solid) {
+          phaseChanged = true;
+        }
+        pst.solid = nextSolid;
+      }
+      const targetOp = pst.solid ? 1 : 0.16;
+      pst.opacity += (targetOp - pst.opacity) * (emitAudio ? 0.28 : 1);
+    }
+    if (emitAudio && phaseChanged) {
+      this.emitAV({ type: 'phase_shift' });
+    }
+
+    for (const rc of this.level.reconstructions ?? []) {
+      const rst = this.reconstructions.get(rc.id)!;
+      rst.locked = this.isTargetTemporallyLocked(rc.id);
+      if (!rst.locked) {
+        const nextActive = evaluateCondition(
+          rc.condition,
+          this.getSignalBound,
+          this.logicGates,
+          undefined,
+          this.tick
+        );
+        if (emitAudio && nextActive && !rst.active) {
+          this.lastLoopStats.reconstructionsTriggered += 1;
+          this.emitAV({ type: 'reconstruct_on', position: cloneVec3(rc.position), detail: rc.id });
+        }
+        rst.active = nextActive;
+      }
+      const speed = FIXED_DT * 3.8;
+      if (rst.active) rst.progress = Math.min(1, rst.progress + speed);
+      else rst.progress = Math.max(0, rst.progress - speed);
+    }
+
+    if ((this.level.beamEmitters?.length ?? 0) > 0) {
+      this.rebuildColliders();
+      this.updatePuzzleBeams(emitAudio);
+    }
+
+    // 2b. Logic gates (AND, OR, NOT, XOR, SEQUENTIAL, SIMULTANEOUS, TIMED_HOLD)
     stepLogicGates(this.level.logicGates, this.logicGates, this.getSignalBound, this.tick);
 
-    // 3. Doors
+    // 3. Doors (respects Temporal Lock)
     for (const def of this.level.doors) {
       const st = this.doors.get(def.id)!;
-      const shouldOpen = evaluateCondition(
-        def.condition,
-        this.getSignalBound,
-        this.logicGates,
-        undefined,
-        this.tick
-      );
-      if (emitAudio && shouldOpen !== st.open) {
-        this.emitAV({
-          type: shouldOpen ? 'door_open' : 'door_close',
-          position: cloneVec3(def.position),
-          detail: def.id,
-        });
+      if (!this.isTargetTemporallyLocked(def.id)) {
+        const shouldOpen = evaluateCondition(
+          def.condition,
+          this.getSignalBound,
+          this.logicGates,
+          undefined,
+          this.tick
+        );
+        if (emitAudio && shouldOpen !== st.open) {
+          this.emitAV({
+            type: shouldOpen ? 'door_open' : 'door_close',
+            position: cloneVec3(def.position),
+            detail: def.id,
+          });
+        }
+        st.open = shouldOpen;
       }
-      st.open = shouldOpen;
       const speed = FIXED_DT * 3.8;
       if (st.open) st.progress = Math.min(1, st.progress + speed);
       else st.progress = Math.max(0, st.progress - speed);
     }
 
-    // 4. Extendable bridges
+    // 4. Extendable bridges (respects Temporal Lock)
     for (const def of this.level.bridges) {
       const st = this.bridges.get(def.id)!;
-      const ext = evaluateCondition(
-        def.condition,
-        this.getSignalBound,
-        this.logicGates,
-        undefined,
-        this.tick
-      );
-      st.extended = ext;
+      if (!this.isTargetTemporallyLocked(def.id)) {
+        st.extended = evaluateCondition(
+          def.condition,
+          this.getSignalBound,
+          this.logicGates,
+          undefined,
+          this.tick
+        );
+      }
       const speed = FIXED_DT * 3.4;
-      if (ext) st.progress = Math.min(1, st.progress + speed);
+      if (st.extended) st.progress = Math.min(1, st.progress + speed);
       else st.progress = Math.max(0, st.progress - speed);
     }
 
@@ -1750,6 +2198,34 @@ export class WorldSimulation {
       this.emitAV({ type: 'exit_unlock', position: cloneVec3(this.level.exit.position) });
     }
     this.prevExitUnlocked = this.exitUnlocked;
+  }
+
+  private updatePuzzleBeams(emitAudio: boolean): void {
+    const emitters = this.level.beamEmitters ?? [];
+    if (emitters.length === 0) {
+      this.beamSegments = [];
+      return;
+    }
+    const { segments, hitReceiverIds } = tracePuzzleBeams(
+      emitters,
+      (em) =>
+        !em.condition ||
+        evaluateCondition(em.condition, this.getSignalBound, this.logicGates, undefined, this.tick),
+      this.level.mirrors ?? [],
+      this.mirrors,
+      this.level.beamReceivers ?? [],
+      this.colliders,
+      this.transparentGlassIds
+    );
+    this.beamSegments = segments;
+    for (const br of this.level.beamReceivers ?? []) {
+      const st = this.beamReceivers.get(br.id)!;
+      const hit = hitReceiverIds.has(br.id);
+      if (emitAudio && hit && !st.active) {
+        this.emitAV({ type: 'beam_activate', position: cloneVec3(br.position), detail: br.id });
+      }
+      st.active = hit;
+    }
   }
 
   private updateInfiniteFactory(): void {
@@ -1930,6 +2406,58 @@ export class WorldSimulation {
       });
     }
 
+    for (const pb of this.level.phaseBlocks ?? []) {
+      const st = this.phaseBlocks.get(pb.id);
+      if (!st?.solid) continue;
+      const isWall = pb.kind === 'wall';
+      list.push({
+        id: pb.id,
+        cx: pb.position.x,
+        cy: pb.position.y,
+        cz: pb.position.z,
+        hx: pb.size.x * 0.5,
+        hy: pb.size.y * 0.5,
+        hz: pb.size.z * 0.5,
+        rotationY: pb.rotationY ?? 0,
+        kind: isWall ? 'static' : 'bridge',
+        blocksCamera: isWall,
+      });
+    }
+
+    for (const rc of this.level.reconstructions ?? []) {
+      const st = this.reconstructions.get(rc.id);
+      if (!st || (!st.active && st.progress < 0.35)) continue;
+      for (const piece of rc.pieces) {
+        list.push({
+          id: `${rc.id}_${piece.id}`,
+          cx: piece.position.x,
+          cy: piece.position.y,
+          cz: piece.position.z,
+          hx: piece.size.x * 0.5,
+          hy: piece.size.y * 0.5,
+          hz: piece.size.z * 0.5,
+          rotationY: piece.rotationY ?? 0,
+          kind: 'bridge',
+        });
+      }
+    }
+
+    for (const tb of this.level.transformingBlocks ?? []) {
+      const st = this.transformingBlocks.get(tb.id);
+      if (!st?.solid) continue;
+      list.push({
+        id: tb.id,
+        cx: st.position.x,
+        cy: st.position.y,
+        cz: st.position.z,
+        hx: st.size.x * 0.5,
+        hy: st.size.y * 0.5,
+        hz: st.size.z * 0.5,
+        rotationY: st.rotationY,
+        kind: 'platform',
+      });
+    }
+
     this.colliders = list;
   }
 
@@ -2028,6 +2556,33 @@ export class WorldSimulation {
       }
     }
 
+    for (const mDef of this.level.mirrors ?? []) {
+      if (mDef.rotatable === false) continue;
+      const mSt = this.mirrors.get(mDef.id);
+      if (!mSt) continue;
+      if (dist3(origin, mSt.position) <= MAX_INTERACT_REACH) {
+        return {
+          action: 'mirror',
+          keyLabel: this.lastInteractKeyLabel,
+          label: mSt.locked
+            ? `${mDef.label ?? 'Mirror'} (Locked)`
+            : `Rotate ${mDef.label ?? 'Mirror'}`,
+          targetId: mDef.id,
+        };
+      }
+    }
+
+    for (const tlDef of this.level.temporalLocks ?? []) {
+      if (dist3(origin, tlDef.position) <= MAX_INTERACT_REACH) {
+        return {
+          action: 'lock',
+          keyLabel: this.lastInteractKeyLabel,
+          label: `Temporal Lock · ${tlDef.label ?? 'Freeze'} (${tlDef.durationSeconds}s)`,
+          targetId: tlDef.id,
+        };
+      }
+    }
+
     const grab = this.findNearestGrabbableItem(p.position, MAX_INTERACT_REACH);
     if (grab) {
       const names: Record<DynamicItemKind, string> = {
@@ -2035,6 +2590,8 @@ export class WorldSimulation {
         energy_cube: 'Energy Cube',
         raw_material: 'Raw Module',
         refined_core: 'Refined Core',
+        energy_cell: 'Energy Cell',
+        memory_fragment: 'Memory Fragment',
       };
       return {
         action: 'grab',
@@ -2075,6 +2632,10 @@ export class WorldSimulation {
     this.lastLoopStats.itemsGrabbed = 0;
     this.lastLoopStats.structuresBuilt = 0;
     this.lastLoopStats.conflictsTriggered = 0;
+    this.lastLoopStats.memoryFragmentsDelivered = 0;
+    this.lastLoopStats.reconstructionsTriggered = 0;
+    this.lastLoopStats.temporalLocksActivated = 0;
+    this.lastLoopStats.mirrorsRotated = 0;
     return out;
   }
 

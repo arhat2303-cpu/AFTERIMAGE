@@ -117,12 +117,25 @@ function getParadoxLevel(id: string): LevelDefinition {
 // 1. WORLDS 06 & 07 — 100% HEADLESS 60 HZ SOLVER FOR LEVELS 11–20
 // ===========================================================================
 describe('Campaign Expansion: Worlds 06 & 07 (Levels 11–20) headless 60 Hz solver', () => {
-  it('registers all 7 worlds and 20 sequential campaign levels', () => {
-    expect(WORLD_ORDER).toEqual(['vault', 'sky', 'factory', 'city', 'void', 'mirror', 'foundry']);
-    expect(Object.keys(WORLD_THEMES)).toHaveLength(7);
-    expect(CAMPAIGN_LEVELS).toHaveLength(20);
+  it('registers all 12 worlds (7 Ch.I + 5 Ch.II) and 40 sequential campaign levels', () => {
+    expect(WORLD_ORDER).toEqual([
+      'vault',
+      'sky',
+      'factory',
+      'city',
+      'void',
+      'mirror',
+      'foundry',
+      'gravity_nexus',
+      'chrono_reactor',
+      'quantum_mirage',
+      'fractured_archive',
+      'temporal_frontier',
+    ]);
+    expect(Object.keys(WORLD_THEMES)).toHaveLength(12);
+    expect(CAMPAIGN_LEVELS).toHaveLength(40);
     expect(CAMPAIGN_LEVELS.map((l) => l.number)).toEqual(
-      Array.from({ length: 20 }, (_, i) => i + 1)
+      Array.from({ length: 40 }, (_, i) => i + 1)
     );
   });
 

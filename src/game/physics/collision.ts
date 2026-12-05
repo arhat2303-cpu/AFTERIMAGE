@@ -58,8 +58,8 @@ export function resolveCapsuleCollisions(
       const boxTop = box.cy + box.hy;
       const boxBottom = box.cy - box.hy;
 
-      // Quick vertical cull (with tiny ground snap epsilon)
-      if (y > boxTop + 0.06 || y + height < boxBottom) continue;
+      // Quick vertical cull (with tiny ground snap epsilon; <= on boxBottom prevents pass-2 zero-pen side push!)
+      if (y > boxTop + 0.06 || y + height <= boxBottom + 1e-6) continue;
 
       // Transform actor XZ into box-local space
       const dx = x - box.cx;
@@ -138,10 +138,10 @@ export function resolveCapsuleCollisions(
         grounded = true;
         supportId = box.id;
         supportCollider = box;
-      } else if (penBottom > 0 && penBottom < horizPen && penBottom < 0.45 && vy > 0) {
-        // Head bump on ceiling
+      } else if (penBottom > 0 && penBottom < horizPen && penBottom < 0.65 && vy >= -0.25) {
+        // Head bump / inverted-gravity ceiling support (prevents sideways ejection when vy === 0)
         y = boxBottom - height;
-        vy = 0;
+        if (vy > 0) vy = 0;
       } else if (penTop > 0.05) {
         // Side wall collision push in world space
         let pushWX = pushLX;

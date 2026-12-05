@@ -1,4 +1,5 @@
 import type { LevelDefinition } from '@/game/core/types';
+import { CHAPTER_TWO_LEVELS } from './chapterTwoLevels';
 import { EXPANSION_CAMPAIGN_LEVELS } from './expansionLevels';
 import { baseLevel } from './schema';
 
@@ -1141,6 +1142,9 @@ export const CAMPAIGN_LEVELS: LevelDefinition[] = [
 
   // Worlds 06 & 07 — Expansion Campaign (Levels 11–20)
   ...EXPANSION_CAMPAIGN_LEVELS,
+
+  // Chapter II — Beyond the Loop (Worlds VI–X · Chambers 21–40)
+  ...CHAPTER_TWO_LEVELS,
 ];
 
 export function getCampaignLevelById(id: string): LevelDefinition | undefined {

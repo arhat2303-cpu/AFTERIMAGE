@@ -36,6 +36,15 @@ export function baseLevel(
     items: [],
     terminals: [],
     wires: [],
+    gravityZones: [],
+    beamEmitters: [],
+    mirrors: [],
+    beamReceivers: [],
+    phaseBlocks: [],
+    reconstructions: [],
+    symbolClues: [],
+    temporalLocks: [],
+    transformingBlocks: [],
     ...partial,
   };
 }
@@ -48,6 +57,11 @@ const VALID_WORLDS = new Set<WorldThemeId>([
   'void',
   'mirror',
   'foundry',
+  'gravity_nexus',
+  'chrono_reactor',
+  'quantum_mirage',
+  'fractured_archive',
+  'temporal_frontier',
 ]);
 const VALID_OPS = new Set([
   'SIGNAL',

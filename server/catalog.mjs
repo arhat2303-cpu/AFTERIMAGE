@@ -19,6 +19,11 @@ export const COSMETIC_PRICES = Object.freeze({
   skin_chrono: 520,
   skin_void: 620,
   skin_infinity: 800,
+  skin_gravity_phantom: 360,
+  skin_reactor_core: 420,
+  skin_quantum_mirage: 480,
+  skin_archive_guardian: 520,
+  skin_eternal_echo: 900,
   pal_spectrum: 0,
   pal_aurora: 150,
   pal_solstice: 180,
@@ -27,10 +32,20 @@ export const COSMETIC_PRICES = Object.freeze({
   trail_helix: 160,
   trail_prism: 260,
   trail_gold: 340,
+  trail_gravity_distortion: 240,
+  trail_plasma_reactor: 280,
+  trail_quantum_ribbon: 320,
+  trail_fragmented_memory: 360,
+  trail_golden_timeline: 450,
   reset_cyan: 0,
   reset_violet: 140,
   reset_gold: 220,
   reset_emerald: 220,
+  reset_gravity_collapse: 220,
+  reset_reactor_pulse: 250,
+  reset_quantum_fracture: 290,
+  reset_archive_reconstruction: 320,
+  reset_temporal_convergence: 400,
   mat_scan: 0,
   mat_ring: 150,
   mat_burst: 260,
@@ -91,6 +106,22 @@ export const ACHIEVEMENT_REWARDS = Object.freeze({
   master_builder: { coins: 110, xp: 150 },
   fresh_coat: { coins: 50, xp: 70 },
   archivist: { coins: 130, xp: 190 },
+  // Chapter II — Beyond the Loop
+  temporal_pioneer: { coins: 90, xp: 130 },
+  gravity_architect: { coins: 160, xp: 220 },
+  reactor_engineer: { coins: 180, xp: 250 },
+  quantum_traveller: { coins: 200, xp: 280 },
+  memory_collector: { coins: 140, xp: 190 },
+  archive_restorer: { coins: 220, xp: 310 },
+  master_of_time: { coins: 260, xp: 360 },
+  nexus_discovered: { coins: 240, xp: 340 },
+  beyond_the_loop: { coins: 360, xp: 520 },
+  forty_chambers: { coins: 420, xp: 600 },
+  perfect_synchronization: { coins: 260, xp: 380 },
+  echo_commander: { coins: 150, xp: 210 },
+  reality_architect: { coins: 150, xp: 220 },
+  master_of_dimensions: { coins: 140, xp: 200 },
+  chrono_legend: { coins: 450, xp: 650 },
 });
 
 export const VALID_GAME_MODES = new Set([
@@ -161,6 +192,10 @@ export function createEmptyAfterimageSave(walletBalance = 0) {
       bestInfiniteDeliveries: 0,
       terminalsDiscovered: [],
       paradoxCleared: [],
+      totalMirrorsRotated: 0,
+      totalMemoryFragmentsDelivered: 0,
+      totalTemporalLocks: 0,
+      totalReconstructions: 0,
     },
     dailyCompletedDates: [],
     lastPlayedLevelId: 'lvl_01_first_echo',
@@ -306,6 +341,10 @@ export function sanitizeRawSave(raw, walletBalance = 0) {
           new Set(rs.paradoxCleared.filter((s) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(s)))
         ).slice(0, 100)
       : [],
+    totalMirrorsRotated: safeNonNegInt(rs.totalMirrorsRotated),
+    totalMemoryFragmentsDelivered: safeNonNegInt(rs.totalMemoryFragmentsDelivered),
+    totalTemporalLocks: safeNonNegInt(rs.totalTemporalLocks),
+    totalReconstructions: safeNonNegInt(rs.totalReconstructions),
   };
 
   const dailyCompletedDates = Array.isArray(raw.dailyCompletedDates)
@@ -446,6 +485,16 @@ export function mergeAfterimageSaves(cloudRaw, incomingRaw, authoritativeWalletB
       new Set([...a.stats.terminalsDiscovered, ...b.stats.terminalsDiscovered])
     ),
     paradoxCleared: Array.from(new Set([...a.stats.paradoxCleared, ...b.stats.paradoxCleared])),
+    totalMirrorsRotated: Math.max(a.stats.totalMirrorsRotated ?? 0, b.stats.totalMirrorsRotated ?? 0),
+    totalMemoryFragmentsDelivered: Math.max(
+      a.stats.totalMemoryFragmentsDelivered ?? 0,
+      b.stats.totalMemoryFragmentsDelivered ?? 0
+    ),
+    totalTemporalLocks: Math.max(a.stats.totalTemporalLocks ?? 0, b.stats.totalTemporalLocks ?? 0),
+    totalReconstructions: Math.max(
+      a.stats.totalReconstructions ?? 0,
+      b.stats.totalReconstructions ?? 0
+    ),
   };
 
   return {
