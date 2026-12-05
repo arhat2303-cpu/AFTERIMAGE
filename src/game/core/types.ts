@@ -29,6 +29,7 @@ export type AppScreen =
   | 'collection'
   | 'achievements'
   | 'leaderboards'
+  | 'guide'
   | 'settings';
 
 export type AnimationState =

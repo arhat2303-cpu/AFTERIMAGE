@@ -5,6 +5,7 @@ import { decodeLevelShareCode, extractLevelCodeFromInput } from '@/game/levels/s
 import { AchievementsScreen } from '@/screens/AchievementsScreen';
 import { CampaignScreen } from '@/screens/CampaignScreen';
 import { CollectionScreen } from '@/screens/CollectionScreen';
+import { FieldGuideScreen } from '@/screens/FieldGuideScreen';
 import { GameplayScreen } from '@/screens/GameplayScreen';
 import { LeaderboardsScreen } from '@/screens/LeaderboardsScreen';
 import { LevelCreatorScreen } from '@/screens/LevelCreatorScreen';
@@ -17,6 +18,7 @@ import { useAppStore } from '@/state/useAppStore';
 
 export function App() {
   const screen = useAppStore((s) => s.screen);
+  const reducedMotion = useAppStore((s) => s.settings.reducedMotion);
   const hydrateAsync = useAppStore((s) => s.hydrateAsync);
 
   useEffect(() => {
@@ -67,7 +69,7 @@ export function App() {
   }, [hydrateAsync]);
 
   return (
-    <div className="app-root">
+    <div className="app-root" data-reduced-motion={reducedMotion ? 'true' : 'false'}>
       {screen === 'menu' && <MainMenuScreen />}
       {screen === 'cinematic' && <OpeningCinematicScreen />}
       {screen === 'campaign' && <CampaignScreen />}
@@ -78,6 +80,7 @@ export function App() {
       {screen === 'collection' && <CollectionScreen />}
       {screen === 'achievements' && <AchievementsScreen />}
       {screen === 'leaderboards' && <LeaderboardsScreen />}
+      {screen === 'guide' && <FieldGuideScreen />}
       {screen === 'settings' && <SettingsScreen />}
       <ToastLayer />
     </div>

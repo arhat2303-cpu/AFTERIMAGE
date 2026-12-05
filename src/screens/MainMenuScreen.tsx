@@ -1,31 +1,32 @@
+import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Award,
-  Box,
+  Boxes,
   Calendar,
-  Coins,
   Factory,
   Film,
+  Hammer,
   Layers,
-  Map,
-  Palette,
   Play,
-  Settings,
+  SlidersVertical,
   Sparkles,
   Trophy,
   Volume2,
   VolumeX,
-  Wrench,
+  Zap,
 } from 'lucide-react';
 import { MenuBackground3D } from '@/components/MenuBackground3D';
-import { getCosmeticById, getRankForXp } from '@/data/cosmetics';
-import { BRAND } from '@/game/core/constants';
+import { getRankForXp } from '@/data/cosmetics';
 import { CAMPAIGN_LEVELS } from '@/game/levels/campaignLevels';
 import { useAppStore } from '@/state/useAppStore';
 
+const LAUNCH_DELAY_MS = 420;
+
 export function MainMenuScreen() {
   const save = useAppStore((s) => s.save);
+  const reducedMotion = useAppStore((s) => s.settings.reducedMotion);
   const muted = useAppStore((s) => s.settings.muted);
-  const toggleMute = useAppStore((s) => s.toggleMute);
   const setScreen = useAppStore((s) => s.setScreen);
   const startCampaignContinue = useAppStore((s) => s.startCampaignContinue);
   const startDailyLoop = useAppStore((s) => s.startDailyLoop);
@@ -35,142 +36,300 @@ export function MainMenuScreen() {
   const openBuiltInDemoReplay = useAppStore((s) => s.openBuiltInDemoReplay);
   const savedReplays = useAppStore((s) => s.savedReplays);
   const openReplay = useAppStore((s) => s.openReplay);
+  const toggleMute = useAppStore((s) => s.toggleMute);
 
-  const rank = getRankForXp(save.xp);
-  const badge = getCosmeticById(save.equipped.badgeId);
-  const title = getCosmeticById(save.equipped.titleId);
+  const [launching, setLaunching] = useState(false);
+  const launchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (launchTimerRef.current !== null) {
+        window.clearTimeout(launchTimerRef.current);
+        launchTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const totalChambers = CAMPAIGN_LEVELS.length;
   const completedCount = CAMPAIGN_LEVELS.filter((l) => save.levelProgress[l.id]?.completed).length;
-  const totalStars = CAMPAIGN_LEVELS.reduce(
-    (sum, l) => sum + (save.levelProgress[l.id]?.stars ?? 0),
-    0
-  );
-  const hasStarted = completedCount > 0 || save.seenCinematic;
+  const rank = getRankForXp(save.xp);
+  const hasProgress = completedCount > 0;
+
+  const handlePlay = () => {
+    // Under reduced motion or if clicked a second time mid-transition, launch immediately
+    if (reducedMotion || launching) {
+      if (launchTimerRef.current !== null) {
+        window.clearTimeout(launchTimerRef.current);
+        launchTimerRef.current = null;
+      }
+      startCampaignContinue();
+      return;
+    }
+    setLaunching(true);
+    launchTimerRef.current = window.setTimeout(() => {
+      launchTimerRef.current = null;
+      startCampaignContinue();
+    }, LAUNCH_DELAY_MS);
+  };
+
+  const handleReplayTheatre = () => {
+    if (savedReplays.length > 0) {
+      openReplay(savedReplays[0]);
+    } else {
+      openBuiltInDemoReplay();
+    }
+  };
 
   return (
-    <div className="app-root" data-testid="main-menu">
-      <MenuBackground3D />
+    <div
+      className={`menu-root ${launching ? 'is-launching' : ''}`}
+      data-testid="main-menu"
+      data-launching={launching ? 'true' : 'false'}
+    >
+      {/* Isolated, luminous 3D temporal research atrium */}
+      <MenuBackground3D skinId={save.equipped.skinId} launching={launching} />
+
+      {/* Layered dark-midnight-navy scrim preserving bright right-hand 3D scene */}
+      <div className="menu-scrim" aria-hidden="true" />
+      <div className="menu-scanlines" aria-hidden="true" />
 
       <div className="menu-overlay">
-        {/* Top bar */}
-        <header className="menu-topbar">
-          <div className="glass-pill profile-chip">
-            <span style={{ fontSize: '1.15rem', color: badge.swatch }}>{badge.glyph ?? '◎'}</span>
-            <div>
-              <div style={{ fontSize: '0.78rem', fontWeight: 700, color: rank.current.color }}>
-                {rank.current.name}
-              </div>
-              <div style={{ fontSize: '0.68rem', color: 'var(--text-dim)' }}>
-                {title.name} · {totalStars}/{CAMPAIGN_LEVELS.length * 3} ★
-              </div>
-            </div>
+        {/* Top Bar: GlitchWorks monogram left, honest loop/session pills right */}
+        <header className="menu-topbar menu-anim-item" style={{ '--stagger': '0' } as React.CSSProperties}>
+          <div className="gw-brand" aria-label="GlitchWorks Temporal Division">
+            <span className="gw-badge" aria-hidden="true">
+              GW
+            </span>
+            <span className="gw-brand-text">
+              <span className="gw-brand-name">GLITCHWORKS</span>
+              <span className="gw-brand-sub">TEMPORAL DIVISION</span>
+            </span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div className="coin-badge mono" title="GlitchCoins — earned strictly by playing">
-              <Coins size={15} /> {save.glitchCoins}
+          <div className="menu-status-group">
+            <div className="status-pill status-pill--stable" title="Deterministic 60 Hz time-loop engine ready">
+              <span className="status-dot" aria-hidden="true" />
+              <span>LOOP STABLE</span>
+            </div>
+            <div
+              className="status-pill status-pill--player"
+              title="Progress, cosmetics, and local bests are saved directly in this browser"
+              data-testid="menu-player-status"
+            >
+              GUEST PLAYER
             </div>
             <button
-              className="glass-pill btn btn-icon"
+              type="button"
+              className="status-pill status-pill--icon"
               onClick={toggleMute}
               aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-              title="Toggle Mute (M)"
+              title={muted ? 'Unmute audio' : 'Mute audio'}
             >
-              {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
+              {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
             </button>
           </div>
         </header>
 
-        {/* Hero Title & Dominant PLAY Action */}
+        {/* Center-Left Hero */}
         <main className="menu-hero">
-          <div className="studio-kicker">
-            <Sparkles size={13} />
-            {BRAND.studio} PRESENTS
+          <div className="menu-eyebrow menu-anim-item" style={{ '--stagger': '1' } as React.CSSProperties}>
+            GLITCHWORKS PRESENTS
           </div>
 
-          <h1 className="menu-title">{BRAND.name}</h1>
-          <p className="menu-tagline">{BRAND.tagline}</p>
-          <p className="menu-subtagline">{BRAND.secondaryTagline}</p>
+          <h1 className="menu-title">
+            <span className="menu-title-after">AFTER</span>
+            <span className="menu-title-image">IMAGE</span>
+          </h1>
 
-          <div className="menu-primary-actions">
+          <div className="menu-tagline-row menu-anim-item" style={{ '--stagger': '3' } as React.CSSProperties}>
+            <span className="menu-tagline-rule" aria-hidden="true" />
+            <p className="menu-tagline">60 SECONDS. INFINITE SELVES.</p>
+          </div>
+
+          <p className="menu-description menu-anim-item" style={{ '--stagger': '4' } as React.CSSProperties}>
+            You are your own teammate. Record an attempt, let the loop reset, and solve the chamber alongside
+            every version of yourself you have ever been.
+          </p>
+
+          <div className="menu-primary-actions menu-anim-item" style={{ '--stagger': '5' } as React.CSSProperties}>
             <button
-              className="btn btn-primary btn-hero"
-              onClick={startCampaignContinue}
+              type="button"
+              className="menu-btn-play"
+              onClick={handlePlay}
               data-testid="btn-play-hero"
             >
-              <Play size={20} fill="currentColor" />
-              {hasStarted ? 'Continue' : 'Play'}
+              <Play size={15} fill="currentColor" aria-hidden="true" />
+              <span>{hasProgress ? 'CONTINUE' : 'PLAY'}</span>
             </button>
 
             <button
-              className="btn btn-secondary"
-              style={{ borderRadius: 999, padding: '14px 22px' }}
+              type="button"
+              className="menu-btn-campaign"
               onClick={() => setScreen('campaign')}
               data-testid="btn-campaign"
             >
-              <Map size={17} />
-              Play Campaign ({completedCount}/{CAMPAIGN_LEVELS.length})
+              <span>CAMPAIGN</span>
+              <ArrowRight size={15} aria-hidden="true" />
             </button>
           </div>
 
-          {/* Implemented Navigation Destinations */}
-          <nav className="menu-nav-grid" aria-label="Game Modes and Features">
-            <button className="menu-nav-btn" onClick={startDailyLoop}>
-              <Calendar size={16} />
-              Daily Loop
-            </button>
-            <button className="menu-nav-btn" onClick={startSandbox}>
-              <Box size={16} />
-              Sandbox
-            </button>
-            <button className="menu-nav-btn" onClick={startInfiniteFactory}>
-              <Factory size={16} />
-              Infinite Factory
-            </button>
-            <button className="menu-nav-btn" onClick={() => setScreen('modes')}>
-              <Layers size={16} />
-              Paradox &amp; Speedrun
-            </button>
+          <div
+            className="menu-stats-row mono menu-anim-item"
+            style={{ '--stagger': '6' } as React.CSSProperties}
+            data-testid="menu-stats-row"
+          >
+            <span>
+              <strong className="menu-stat-strong">
+                {completedCount}/{totalChambers}
+              </strong>{' '}
+              CHAMBERS
+            </span>
+            <span className="menu-stat-sep" aria-hidden="true">
+              /
+            </span>
+            <span>{rank.current.name.toUpperCase()}</span>
+            <span className="menu-stat-sep" aria-hidden="true">
+              /
+            </span>
+            <span className="menu-stat-coins">{save.glitchCoins} GC</span>
+          </div>
+        </main>
+
+        {/* Bottom Dock: 4 Signature Glassmorphism Cards + Sleek Mode Access Strip */}
+        <footer className="menu-bottom-dock">
+          <nav className="menu-cards-grid" aria-label="Primary menu">
             <button
-              className="menu-nav-btn"
-              onClick={() =>
-                savedReplays.length > 0 ? openReplay(savedReplays[0]) : openBuiltInDemoReplay()
-              }
+              type="button"
+              className="menu-glass-card menu-anim-card"
+              style={{ '--card-idx': '0' } as React.CSSProperties}
+              onClick={() => setScreen('collection')}
+              data-testid="card-collection"
             >
-              <Film size={16} />
-              Replay Theatre
+              <span className="menu-card-icon" aria-hidden="true">
+                <Sparkles size={16} strokeWidth={1.75} />
+              </span>
+              <span className="menu-card-title">COLLECTION</span>
+              <span className="menu-card-sub">Chassis &amp; trails</span>
             </button>
-            <button className="menu-nav-btn" onClick={() => openEditor()}>
-              <Wrench size={16} />
-              Level Creator
-            </button>
-            <button className="menu-nav-btn" onClick={() => setScreen('collection')}>
-              <Palette size={16} />
-              Collection &amp; Shop
-            </button>
-            <button className="menu-nav-btn" onClick={() => setScreen('achievements')}>
-              <Award size={16} />
-              Achievements
-            </button>
-            <button className="menu-nav-btn" onClick={() => setScreen('leaderboards')}>
-              <Trophy size={16} />
-              Local Rankings
-            </button>
+
             <button
-              className="menu-nav-btn"
+              type="button"
+              className="menu-glass-card menu-anim-card"
+              style={{ '--card-idx': '1' } as React.CSSProperties}
+              onClick={() => setScreen('leaderboards')}
+              data-testid="card-leaderboard"
+            >
+              <span className="menu-card-icon" aria-hidden="true">
+                <Trophy size={16} strokeWidth={1.75} />
+              </span>
+              <span className="menu-card-title">LEADERBOARD</span>
+              <span className="menu-card-sub">Local bests &amp; rankings</span>
+            </button>
+
+            <button
+              type="button"
+              className="menu-glass-card menu-anim-card"
+              style={{ '--card-idx': '2' } as React.CSSProperties}
+              onClick={() => setScreen('guide')}
+              data-testid="card-guide"
+            >
+              <span className="menu-card-icon" aria-hidden="true">
+                <Layers size={16} strokeWidth={1.75} />
+              </span>
+              <span className="menu-card-title">FIELD GUIDE</span>
+              <span className="menu-card-sub">Controls &amp; loops</span>
+            </button>
+
+            <button
+              type="button"
+              className="menu-glass-card menu-anim-card"
+              style={{ '--card-idx': '3' } as React.CSSProperties}
               onClick={() => setScreen('settings')}
               data-testid="btn-settings"
             >
-              <Settings size={16} />
-              Settings
+              <span className="menu-card-icon" aria-hidden="true">
+                <SlidersVertical size={16} strokeWidth={1.75} />
+              </span>
+              <span className="menu-card-title">SETTINGS</span>
+              <span className="menu-card-sub">Audio &amp; controls</span>
             </button>
           </nav>
-        </main>
 
-        {/* Clean Minimal Footer */}
-        <footer className="menu-footer">
-          <span>A GlitchWorks Original · 100% Free to Play · No Ads or Microtransactions</span>
-          <span className="mono">CHRONOS INSTITUTE // LIVE 3D ATRIUM · 5 ACTIVE ECHOES</span>
+          {/* Compact secondary row preserving direct access to every game mode & tool */}
+          <nav
+            className="menu-modes-strip menu-anim-item"
+            style={{ '--stagger': '8' } as React.CSSProperties}
+            aria-label="Additional modes and tools"
+            data-testid="menu-modes-strip"
+          >
+            <span className="menu-modes-label mono">MORE MODES</span>
+            <div className="menu-modes-links">
+              <button type="button" className="menu-mode-chip" onClick={startDailyLoop} data-testid="btn-daily-loop">
+                <Calendar size={12} aria-hidden="true" />
+                <span>Daily Loop</span>
+              </button>
+              <button
+                type="button"
+                className="menu-mode-chip"
+                onClick={() => setScreen('modes')}
+                data-testid="btn-modes"
+              >
+                <Zap size={12} aria-hidden="true" />
+                <span>Paradox &amp; Speedrun</span>
+              </button>
+              <button
+                type="button"
+                className="menu-mode-chip"
+                onClick={startInfiniteFactory}
+                data-testid="btn-factory"
+              >
+                <Factory size={12} aria-hidden="true" />
+                <span>Infinite Factory</span>
+              </button>
+              <button type="button" className="menu-mode-chip" onClick={startSandbox} data-testid="btn-sandbox">
+                <Boxes size={12} aria-hidden="true" />
+                <span>Sandbox</span>
+              </button>
+              <button
+                type="button"
+                className="menu-mode-chip"
+                onClick={handleReplayTheatre}
+                data-testid="btn-replay-theatre"
+              >
+                <Film size={12} aria-hidden="true" />
+                <span>Replay Theatre</span>
+              </button>
+              <button
+                type="button"
+                className="menu-mode-chip"
+                onClick={() => openEditor()}
+                data-testid="btn-level-creator"
+              >
+                <Hammer size={12} aria-hidden="true" />
+                <span>Level Creator</span>
+              </button>
+              <button
+                type="button"
+                className="menu-mode-chip"
+                onClick={() => setScreen('achievements')}
+                data-testid="btn-achievements"
+              >
+                <Award size={12} aria-hidden="true" />
+                <span>Achievements</span>
+              </button>
+            </div>
+          </nav>
         </footer>
+      </div>
+
+      {/* Smooth cinematic launch fade veil when clicking PLAY */}
+      <div className={`menu-launch-veil ${launching ? 'active' : ''}`} aria-hidden={!launching}>
+        {launching && (
+          <div className="menu-launch-indicator mono">
+            <span className="menu-launch-ring" aria-hidden="true" />
+            <span>SYNCHRONIZING CHAMBER</span>
+          </div>
+        )}
       </div>
     </div>
   );

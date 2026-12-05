@@ -69,24 +69,28 @@ test.describe('AFTERIMAGE End-to-End Smoke & Core Flows', () => {
     expect(errors).toEqual([]);
   });
 
-  test('opens Special Modes, Collection & Shop, Achievements, Local Rankings, Replay Theatre, and Level Creator', async ({ page }) => {
+  test('opens Special Modes, Collection, Local Leaderboard, Field Guide, Achievements, Replay Theatre, and Level Creator', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
 
     await page.goto('/');
+    await expect(page.getByText('LOOP STABLE')).toBeVisible();
+    await expect(page.getByTestId('menu-player-status')).toHaveText('GUEST PLAYER');
+    await expect(page.getByTestId('menu-stats-row')).toContainText('0/20 CHAMBERS');
 
-    const destinations: Array<[string, string]> = [
-      ['Paradox & Speedrun', 'modes-screen'],
-      ['Collection & Shop', 'collection-screen'],
-      ['Achievements', 'achievements-screen'],
-      ['Local Rankings', 'leaderboards-screen'],
-      ['Replay Theatre', 'replay-theatre'],
-      ['Level Creator', 'level-creator'],
+    const cardDestinations: Array<[string, string]> = [
+      ['card-collection', 'collection-screen'],
+      ['card-leaderboard', 'leaderboards-screen'],
+      ['card-guide', 'guide-screen'],
+      ['btn-modes', 'modes-screen'],
+      ['btn-achievements', 'achievements-screen'],
+      ['btn-replay-theatre', 'replay-theatre'],
+      ['btn-level-creator', 'level-creator'],
     ];
 
-    for (const [label, testId] of destinations) {
-      await page.getByRole('button', { name: label }).click();
-      await expect(page.getByTestId(testId)).toBeVisible();
+    for (const [btnTestId, screenTestId] of cardDestinations) {
+      await page.getByTestId(btnTestId).click();
+      await expect(page.getByTestId(screenTestId)).toBeVisible();
       await page.goto('/');
     }
 

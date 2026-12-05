@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1200" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#080C18" />
+      <stop offset="48%" stop-color="#111827" />
+      <stop offset="100%" stop-color="#DCE4EE" />
+    </linearGradient>
+    <linearGradient id="scrim" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#080C18" stop-opacity="0.98" />
+      <stop offset="52%" stop-color="#080C18" stop-opacity="0.82" />
+      <stop offset="100%" stop-color="#080C18" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="floor" x1="600" y1="360" x2="1120" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CBD6E4" stop-opacity="0.2" />
+      <stop offset="100%" stop-color="#F4F7FB" stop-opacity="0.9" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#sky)" />
+  <!-- Bright architectural silhouettes on right -->
+  <rect x="920" y="70" width="90" height="440" rx="2" fill="#F4F7FB" fill-opacity="0.72" />
+  <rect x="1080" y="20" width="105" height="520" rx="2" fill="#FFFFFF" fill-opacity="0.82" />
+  <rect x="780" y="130" width="58" height="330" rx="2" fill="#E2E8F0" fill-opacity="0.55" />
+  <!-- Concentric floor rings -->
+  <ellipse cx="870" cy="470" rx="340" ry="72" fill="url(#floor)" />
+  <ellipse cx="870" cy="470" rx="290" ry="56" stroke="#67E8F9" stroke-width="2.5" stroke-opacity="0.7" />
+  <ellipse cx="870" cy="470" rx="210" ry="39" stroke="#22D3EE" stroke-width="2" stroke-opacity="0.6" />
+  <ellipse cx="870" cy="470" rx="125" ry="22" stroke="#67E8F9" stroke-width="2.5" stroke-opacity="0.85" />
+  <!-- Suspended temporal arcs -->
+  <ellipse cx="890" cy="180" rx="380" ry="96" transform="rotate(-14 890 180)" stroke="#67E8F9" stroke-width="2.5" stroke-opacity="0.65" />
+  <ellipse cx="900" cy="195" rx="330" ry="78" transform="rotate(11 900 195)" stroke="#8B5CF6" stroke-width="2" stroke-opacity="0.55" />
+  <!-- Echo glow nodes -->
+  <circle cx="840" cy="420" r="14" fill="#F4F7FB" />
+  <circle cx="760" cy="438" r="11" fill="#8B5CF6" fill-opacity="0.8" />
+  <circle cx="945" cy="426" r="11" fill="#FBBF24" fill-opacity="0.82" />
+  <circle cx="1015" cy="442" r="11" fill="#F472B6" fill-opacity="0.8" />
+  <circle cx="910" cy="482" r="12" fill="#34D399" fill-opacity="0.82" />
+  <!-- Dark midnight navy gradient scrim -->
+  <rect width="980" height="630" fill="url(#scrim)" />
+  <!-- Top left GW badge -->
+  <circle cx="92" cy="82" r="22" stroke="#67E8F9" stroke-opacity="0.55" stroke-width="1.8" fill="#080C18" />
+  <text x="92" y="88" text-anchor="middle" fill="#67E8F9" font-family="system-ui, sans-serif" font-size="14" font-weight="800" letter-spacing="1">GW</text>
+  <text x="128" y="79" fill="#F4F7FB" font-family="system-ui, sans-serif" font-size="16" font-weight="700" letter-spacing="4">GLITCHWORKS</text>
+  <text x="128" y="96" fill="#67E8F9" font-family="system-ui, sans-serif" font-size="10" font-weight="600" letter-spacing="3.5" opacity="0.8">TEMPORAL DIVISION</text>
+  <!-- Hero typography -->
+  <text x="72" y="232" fill="#67E8F9" font-family="system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="5.5">GLITCHWORKS PRESENTS</text>
+  <text x="70" y="346" font-family="system-ui, sans-serif" font-size="112" font-weight="900" letter-spacing="-2">
+    <tspan fill="#F4F7FB">AFTER</tspan><tspan fill="#67E8F9">IMAGE</tspan>
+  </text>
+  <line x1="72" y1="392" x2="118" y2="392" stroke="#67E8F9" stroke-width="2.5" />
+  <text x="134" y="398" fill="#F4F7FB" font-family="system-ui, sans-serif" font-size="18" font-weight="700" letter-spacing="4.2">60 SECONDS. INFINITE SELVES.</text>
+  <text x="72" y="446" fill="#CBD5E1" font-family="system-ui, sans-serif" font-size="20" opacity="0.82">Cooperate with your previous selves in a cinematic</text>
+  <text x="72" y="476" fill="#CBD5E1" font-family="system-ui, sans-serif" font-size="20" opacity="0.82">3D time-loop puzzle game. Record, reset, synchronize.</text>
+</svg>
