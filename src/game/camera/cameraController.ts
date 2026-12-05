@@ -5,14 +5,54 @@ import { clamp, damp } from '@/utils/math';
 
 export type ReplayCameraMode = 'orbit' | 'isometric' | 'third_person' | 'free';
 
+export const CAMERA_MIN_DISTANCE = 3.0;
+export const CAMERA_MAX_DISTANCE = 18.0;
+export const CAMERA_DISTANCE_PRESETS = [5.0, 9.2, 13.5, 17.0] as const;
+export const CAMERA_MIN_PITCH = -0.38; // ~-22° (looking upward at spires/sky)
+export const CAMERA_MAX_PITCH = 1.32; // ~+76° (looking downward without flipping)
+export const CAMERA_DEFAULT_PITCH = 0.42;
+export const CAMERA_MIN_FOV = 50;
+export const CAMERA_MAX_FOV = 100;
+
+export interface CameraLookOptions {
+  sensitivityX: number;
+  sensitivityY?: number;
+  invertX?: boolean;
+  invertY?: boolean;
+}
+
+/**
+ * Shortest signed angular delta from `from` to `to` in [-PI, PI].
+ */
+function shortestAngleDelta(from: number, to: number): number {
+  return Math.atan2(Math.sin(to - from), Math.cos(to - from));
+}
+
+/**
+ * Smooth third-person orbit camera with spherical damping, full 360° yaw,
+ * sensible pitch limits, swept near-plane obstacle collision, distance presets,
+ * FOV updates, and Replay Theatre camera modes.
+ *
+ * Always decoupled from the authoritative 60 Hz gameplay simulation clock.
+ */
 export class CameraController {
+  // Smoothed active camera angles (read by engineController for camera-relative WASD)
   public yaw = 0;
-  public pitch = 0.44;
+  public pitch = CAMERA_DEFAULT_PITCH;
+
+  // Immediate target angles written by mouse/touch/gamepad look input
+  public targetYaw = 0;
+  public targetPitch = CAMERA_DEFAULT_PITCH;
+
+  // Actual post-collision distance and desired user distance
   public distance = 9.2;
   public targetDistance = 9.2;
+  private smoothUserDistance = 9.2;
 
-  private smoothTarget = new THREE.Vector3(0, 1.3, 0);
-  private smoothPos = new THREE.Vector3(0, 6, 12);
+  // Smoothing amount [0 = raw instant 1:1, 0.35 = crisp responsive, 1 = soft cinematic]
+  public smoothing = 0.35;
+
+  private smoothTarget = new THREE.Vector3(0, 1.38, 0);
   private initialized = false;
 
   // Free camera state for Replay Theatre
@@ -21,32 +61,129 @@ export class CameraController {
   public freePitch = 0.45;
 
   public reset(target: Vec3, preset?: { yaw: number; pitch: number; distance: number }): void {
-    this.yaw = preset?.yaw ?? 0;
-    this.pitch = preset?.pitch ?? 0.44;
-    this.targetDistance = preset?.distance ?? this.targetDistance;
+    const startYaw = preset?.yaw ?? 0;
+    const startPitch = clamp(
+      preset?.pitch ?? CAMERA_DEFAULT_PITCH,
+      CAMERA_MIN_PITCH,
+      CAMERA_MAX_PITCH
+    );
+    this.yaw = startYaw;
+    this.targetYaw = startYaw;
+    this.pitch = startPitch;
+    this.targetPitch = startPitch;
+    if (preset?.distance !== undefined) {
+      this.targetDistance = clamp(preset.distance, CAMERA_MIN_DISTANCE, CAMERA_MAX_DISTANCE);
+    }
+    this.smoothUserDistance = this.targetDistance;
     this.distance = this.targetDistance;
-    this.smoothTarget.set(target.x, target.y + 1.35, target.z);
+    this.smoothTarget.set(target.x, target.y + 1.38, target.z);
     this.initialized = false;
   }
 
-  public applyLookDelta(dx: number, dy: number, sensitivity: number): void {
-    const scale = 0.0042 * sensitivity;
-    this.yaw -= dx * scale;
-    this.pitch = clamp(this.pitch + dy * scale, 0.14, 1.28);
-    this.freeYaw -= dx * scale;
-    this.freePitch = clamp(this.freePitch + dy * scale, -1.1, 1.35);
+  public setSmoothing(smoothing: number): void {
+    this.smoothing = clamp(smoothing, 0, 1);
   }
 
-  public applyZoomDelta(deltaY: number): void {
-    this.targetDistance = clamp(this.targetDistance + deltaY * 0.006, 4.5, 16.5);
-  }
-
-  public setBaseZoom(zoom: number): void {
-    this.targetDistance = clamp(zoom, 4.5, 16.5);
+  public applyFov(camera: THREE.PerspectiveCamera, fov: number): void {
+    const clamped = clamp(fov, CAMERA_MIN_FOV, CAMERA_MAX_FOV);
+    if (Math.abs(camera.fov - clamped) > 0.01) {
+      camera.fov = clamped;
+      camera.updateProjectionMatrix();
+    }
   }
 
   /**
-   * Standard smooth third-person follow camera with wall raycast collision avoidance.
+   * Applies horizontal & vertical look pixel deltas.
+   * - dx > 0 (mouse right) rotates view right (decreases yaw unless invertX).
+   * - dx < 0 (mouse left) rotates view left (increases yaw unless invertX).
+   * - dy < 0 (mouse up) tilts view upward (decreases pitch unless invertY).
+   * - dy > 0 (mouse down) tilts view downward (increases pitch unless invertY).
+   * Full unclamped 360° horizontal rotation; vertical pitch clamped to prevent flipping.
+   */
+  public applyLookDelta(
+    dx: number,
+    dy: number,
+    sensitivityOrOpts: number | CameraLookOptions
+  ): void {
+    const opts: CameraLookOptions =
+      typeof sensitivityOrOpts === 'number'
+        ? { sensitivityX: sensitivityOrOpts, sensitivityY: sensitivityOrOpts }
+        : sensitivityOrOpts;
+
+    const sensX = clamp(opts.sensitivityX, 0.1, 3.0);
+    const sensY = clamp(opts.sensitivityY ?? opts.sensitivityX, 0.1, 3.0);
+    const signX = opts.invertX ? -1 : 1;
+    const signY = opts.invertY ? -1 : 1;
+
+    const baseRadPerPx = 0.0038;
+    const dYaw = -dx * baseRadPerPx * sensX * signX;
+    const dPitch = dy * baseRadPerPx * sensY * signY;
+
+    this.targetYaw += dYaw;
+    this.targetPitch = clamp(this.targetPitch + dPitch, CAMERA_MIN_PITCH, CAMERA_MAX_PITCH);
+
+    // Raw mode snaps angles immediately with zero smoothing lag
+    if (this.smoothing <= 0.005) {
+      this.yaw = this.targetYaw;
+      this.pitch = this.targetPitch;
+    }
+
+    this.freeYaw += dYaw;
+    this.freePitch = clamp(this.freePitch + dPitch, -1.25, 1.38);
+  }
+
+  /**
+   * Scroll forward (deltaY < 0) zooms closer; scroll backward (deltaY > 0) zooms farther.
+   * Clamped so the camera never zooms through the character.
+   */
+  public applyZoomDelta(deltaY: number): void {
+    if (!Number.isFinite(deltaY) || deltaY === 0) return;
+    // Scale proportionally to distance so zooming feels uniform near and far
+    const clampedDelta = clamp(deltaY, -400, 400);
+    const step = clampedDelta * 0.0065 * (0.65 + this.targetDistance / 20);
+    this.targetDistance = clamp(
+      this.targetDistance + step,
+      CAMERA_MIN_DISTANCE,
+      CAMERA_MAX_DISTANCE
+    );
+  }
+
+  public setBaseZoom(zoom: number): void {
+    this.targetDistance = clamp(zoom, CAMERA_MIN_DISTANCE, CAMERA_MAX_DISTANCE);
+  }
+
+  /**
+   * Cycles through curated third-person camera distance presets (V key).
+   */
+  public cycleDistancePreset(): number {
+    for (const preset of CAMERA_DISTANCE_PRESETS) {
+      if (preset > this.targetDistance + 0.45) {
+        this.targetDistance = preset;
+        return preset;
+      }
+    }
+    this.targetDistance = CAMERA_DISTANCE_PRESETS[0];
+    return this.targetDistance;
+  }
+
+  /**
+   * Smoothly resets the camera directly behind the character's facing yaw along the shortest arc.
+   * Character faces (+sin(actorYaw), +cos(actorYaw)); camera looks (-sin(camYaw), -cos(camYaw)).
+   */
+  public resetBehindActor(actorYaw: number, defaultPitch = CAMERA_DEFAULT_PITCH): void {
+    const desiredYaw = actorYaw + Math.PI;
+    this.targetYaw += shortestAngleDelta(this.targetYaw, desiredYaw);
+    this.targetPitch = clamp(defaultPitch, CAMERA_MIN_PITCH, CAMERA_MAX_PITCH);
+    if (this.smoothing <= 0.005) {
+      this.yaw = this.targetYaw;
+      this.pitch = this.targetPitch;
+    }
+  }
+
+  /**
+   * Standard smooth third-person follow camera orbiting around the actual player character,
+   * with spherical damping (no inward chord clipping during fast spins) and swept OBB wall,
+   * floor, ceiling, platform, and door collision avoidance.
    */
   public updateFollow(
     camera: THREE.PerspectiveCamera,
@@ -55,26 +192,49 @@ export class CameraController {
     dt: number,
     elevatedForEditor = false
   ): void {
+    const safeDt = clamp(dt, 0, 0.1);
     const desiredTargetX = playerPos.x;
-    const desiredTargetY = playerPos.y + (elevatedForEditor ? 0.4 : 1.38);
+    const desiredTargetY = playerPos.y + (elevatedForEditor ? 0.5 : 1.38);
     const desiredTargetZ = playerPos.z;
+
+    const s = clamp(this.smoothing, 0, 1);
 
     if (!this.initialized) {
       this.smoothTarget.set(desiredTargetX, desiredTargetY, desiredTargetZ);
+      this.yaw = this.targetYaw;
+      this.pitch = this.targetPitch;
+      this.smoothUserDistance = this.targetDistance;
     } else {
-      this.smoothTarget.x = damp(this.smoothTarget.x, desiredTargetX, 11, dt);
-      this.smoothTarget.y = damp(this.smoothTarget.y, desiredTargetY, 9, dt);
-      this.smoothTarget.z = damp(this.smoothTarget.z, desiredTargetZ, 11, dt);
+      // Smooth spherical rotation (prevents corner-cutting through the player during rapid spins)
+      if (s <= 0.005) {
+        this.yaw = this.targetYaw;
+        this.pitch = this.targetPitch;
+      } else {
+        const angleLambda = 42 * Math.pow(0.17, s); // ~22.6 at default 0.35, 7.1 at 1.0
+        this.yaw = damp(this.yaw, this.targetYaw, angleLambda, safeDt);
+        this.pitch = damp(this.pitch, this.targetPitch, angleLambda, safeDt);
+      }
+
+      const pivotLambdaXZ = 24 - s * 13; // ~19.5 at default 0.35
+      const pivotLambdaY = 18 - s * 9;
+      this.smoothTarget.x = damp(this.smoothTarget.x, desiredTargetX, pivotLambdaXZ, safeDt);
+      this.smoothTarget.y = damp(this.smoothTarget.y, desiredTargetY, pivotLambdaY, safeDt);
+      this.smoothTarget.z = damp(this.smoothTarget.z, desiredTargetZ, pivotLambdaXZ, safeDt);
+
+      // Smooth scroll-wheel zoom interpolation
+      this.smoothUserDistance = damp(this.smoothUserDistance, this.targetDistance, 14, safeDt);
     }
 
-    const effectivePitch = elevatedForEditor ? Math.max(this.pitch, 0.62) : this.pitch;
-    const effectiveDist = elevatedForEditor ? Math.max(this.targetDistance, 14.5) : this.targetDistance;
+    const effectivePitch = elevatedForEditor ? Math.max(this.pitch, 0.58) : this.pitch;
+    const effectiveDist = elevatedForEditor
+      ? Math.max(this.smoothUserDistance, 14.5)
+      : this.smoothUserDistance;
 
     const cosP = Math.cos(effectivePitch);
     const sinP = Math.sin(effectivePitch);
-    const ox = Math.sin(this.yaw) * cosP * effectiveDist;
-    const oy = sinP * effectiveDist;
-    const oz = Math.cos(this.yaw) * cosP * effectiveDist;
+    const dirX = Math.sin(this.yaw) * cosP;
+    const dirY = sinP;
+    const dirZ = Math.cos(this.yaw) * cosP;
 
     const origin: Vec3 = {
       x: this.smoothTarget.x,
@@ -82,32 +242,31 @@ export class CameraController {
       z: this.smoothTarget.z,
     };
     const desired: Vec3 = {
-      x: origin.x + ox,
-      y: origin.y + oy,
-      z: origin.z + oz,
+      x: origin.x + dirX * effectiveDist,
+      y: origin.y + dirY * effectiveDist,
+      z: origin.z + dirZ * effectiveDist,
     };
 
-    // Raycast against solid camera-blocking walls so camera never clips inside geometry
-    const hitFrac = elevatedForEditor ? 1 : raycastCameraDistance(origin, desired, colliders, 0.45);
+    // Swept multi-ray collision against solid walls, floors, ceilings, doors, and platforms
+    const hitFrac = elevatedForEditor
+      ? 1
+      : raycastCameraDistance(origin, desired, colliders, 0.38, 0.24, 1.55);
     const safeDist = effectiveDist * hitFrac;
-    this.distance = !this.initialized
-      ? safeDist
-      : damp(this.distance, safeDist, safeDist < this.distance ? 24 : 9, dt);
-
-    const finalX = origin.x + Math.sin(this.yaw) * cosP * this.distance;
-    const finalY = Math.max(origin.y - 0.5, origin.y + sinP * this.distance);
-    const finalZ = origin.z + Math.cos(this.yaw) * cosP * this.distance;
 
     if (!this.initialized) {
-      this.smoothPos.set(finalX, finalY, finalZ);
+      this.distance = safeDist;
       this.initialized = true;
     } else {
-      this.smoothPos.x = damp(this.smoothPos.x, finalX, 16, dt);
-      this.smoothPos.y = damp(this.smoothPos.y, finalY, 16, dt);
-      this.smoothPos.z = damp(this.smoothPos.z, finalZ, 16, dt);
+      // Pull in quickly when obstructed to avoid clipping; restore smoothly once unobstructed
+      const distLambda = safeDist < this.distance ? 28 : 7.5;
+      this.distance = damp(this.distance, safeDist, distLambda, safeDt);
     }
 
-    camera.position.copy(this.smoothPos);
+    const finalX = origin.x + dirX * this.distance;
+    const finalY = origin.y + dirY * this.distance;
+    const finalZ = origin.z + dirZ * this.distance;
+
+    camera.position.set(finalX, finalY, finalZ);
     camera.lookAt(this.smoothTarget);
   }
 
@@ -147,6 +306,7 @@ export class CameraController {
         break;
       case 'isometric': {
         const isoDist = 24;
+        this.yaw = damp(this.yaw, this.targetYaw, 18, dt);
         const angle = this.yaw + Math.PI * 0.25;
         const tx = focusActorPos ? focusActorPos.x * 0.35 : center.x;
         const tz = focusActorPos ? focusActorPos.z * 0.35 : center.z;

@@ -24,14 +24,17 @@ import { TimelineEditor } from '@/components/TimelineEditor';
 import { TouchControls } from '@/components/TouchControls';
 import { PATTERN_GLYPHS } from '@/game/core/constants';
 import { GameEngineController } from '@/game/core/engineController';
+import type { ActiveInputMode, CameraControlStatus } from '@/game/core/types';
 import { useAppStore } from '@/state/useAppStore';
-import { formatKeyCode, formatStopwatchMs, formatTimer, isTouchDevice } from '@/utils/math';
+import { formatKeyCode, formatStopwatchMs, formatTimer } from '@/utils/math';
 
 export function GameplayScreen() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const ctrlRef = useRef<GameEngineController | null>(null);
   const [ctrlReady, setCtrlReady] = useState<GameEngineController | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
+  const [cameraStatus, setCameraStatus] = useState<CameraControlStatus>('click_to_lock');
+  const [activeInputMode, setActiveInputMode] = useState<ActiveInputMode>('mouse');
 
   const activeLevel = useAppStore((s) => s.activeLevel);
   const activeMode = useAppStore((s) => s.activeMode);
@@ -55,7 +58,7 @@ export function GameplayScreen() {
   const savedReplays = useAppStore((s) => s.savedReplays);
   const openReplay = useAppStore((s) => s.openReplay);
 
-  const showTouch = settings.alwaysShowTouchControls || isTouchDevice();
+  const showTouch = settings.alwaysShowTouchControls || activeInputMode === 'touch';
 
   useEffect(() => {
     const el = hostRef.current;
@@ -64,7 +67,12 @@ export function GameplayScreen() {
 
     let ctrl: GameEngineController | null = null;
     try {
-      ctrl = new GameEngineController(el, activeLevel, activeMode);
+      ctrl = new GameEngineController(el, activeLevel, activeMode, {
+        onCameraStateChange: (status, mode) => {
+          setCameraStatus(status);
+          setActiveInputMode(mode);
+        },
+      });
       ctrlRef.current = ctrl;
       setCtrlReady(ctrl);
     } catch {
@@ -77,6 +85,16 @@ export function GameplayScreen() {
       setCtrlReady(null);
     };
   }, [activeLevel, activeMode]);
+
+  const dragModeLabel =
+    settings.mouseDragMode === 'right'
+      ? 'RIGHT-CLICK DRAG'
+      : settings.mouseDragMode === 'left'
+        ? 'LEFT-CLICK DRAG'
+        : 'LEFT / RIGHT DRAG';
+
+  const overlayOpen =
+    paused || timelineEditorOpen || objectivesOpen || activeTerminal !== null || completion !== null;
 
   const kb = settings.keyBindings;
   const timerPct = hud ? Math.max(0, Math.min(100, (hud.secondsRemaining / activeLevel.loopSeconds) * 100)) : 100;
@@ -214,6 +232,40 @@ export function GameplayScreen() {
               <div className="portrait-hint">
                 <Smartphone size={12} /> Landscape recommended
               </div>
+
+              {/* Contextual Mouse Look / Pointer Lock / Drag Fallback Indicator */}
+              {!overlayOpen && activeInputMode !== 'touch' && (
+                <button
+                  type="button"
+                  data-testid="camera-status-pill"
+                  className={`glass-pill camera-status-pill ${cameraStatus === 'locked' ? 'locked' : 'hud-interactive'}`}
+                  onClick={() => {
+                    if (cameraStatus === 'click_to_lock' || cameraStatus === 'drag_manual') {
+                      ctrlRef.current?.requestCameraLock();
+                    }
+                  }}
+                  title={
+                    cameraStatus === 'locked'
+                      ? 'Press Escape to release cursor and pause'
+                      : cameraStatus === 'click_to_lock'
+                        ? 'Click anywhere in the 3D view for free 360° mouse look'
+                        : cameraStatus === 'drag_manual'
+                          ? 'Drag to rotate camera, or click here to lock cursor'
+                          : 'Pointer lock inactive — drag mouse to orbit camera'
+                  }
+                >
+                  <MousePointerClick size={11} />
+                  {cameraStatus === 'locked'
+                    ? 'ESC TO RELEASE CURSOR'
+                    : cameraStatus === 'click_to_lock'
+                      ? 'CLICK TO CONTROL CAMERA'
+                      : cameraStatus === 'drag_manual'
+                        ? `${dragModeLabel} · CLICK TO LOCK`
+                        : cameraStatus === 'drag_only'
+                          ? `DRAG MODE · ${dragModeLabel}`
+                          : `FALLBACK · ${dragModeLabel}`}
+                </button>
+              )}
             </div>
 
             {/* Right Quick Action Cluster */}
@@ -297,15 +349,17 @@ export function GameplayScreen() {
                 <span><span className="key-cap key-cap-muted">SPACE</span> Jump</span>
                 <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.interact)}</span> Interact</span>
                 <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.grab)}</span> Grab</span>
-                <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.reset)}</span> Record &amp; Reset</span>
+                <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.reset)}</span> Reset</span>
                 <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.discard)}</span> Discard</span>
                 <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.timeline)}</span> Timeline</span>
+                <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.cameraDistance ?? 'KeyV')}</span> Zoom</span>
+                <span><span className="key-cap key-cap-muted">MMB</span> Center</span>
                 <button
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--cyan)', fontSize: '0.72rem' }}
-                  onClick={() => ctrlRef.current?.input.requestPointerLock()}
-                  title="Lock mouse cursor or simply click-drag to rotate camera"
+                  onClick={() => ctrlRef.current?.requestCameraLock()}
+                  title="Lock mouse cursor or drag to rotate camera (Scroll to zoom)"
                 >
-                  <MousePointerClick size={12} /> Drag / Lock Camera
+                  <MousePointerClick size={12} /> {cameraStatus === 'locked' ? 'Mouse Locked' : 'Lock Camera'}
                 </button>
               </div>
             </div>
@@ -315,7 +369,7 @@ export function GameplayScreen() {
 
       {/* Multi-touch Mobile & Tablet Controls */}
       {showTouch && !timelineEditorOpen && !paused && !activeTerminal && !completion && (
-        <TouchControls controller={ctrlReady} />
+        <TouchControls controller={ctrlReady} touchInputActive={activeInputMode === 'touch'} />
       )}
 
       {/* Advanced NLE Timeline Editor Dock (Q) */}
@@ -400,7 +454,17 @@ export function GameplayScreen() {
               Timer and Afterimage playback remain locked in sync.
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <button className="btn btn-primary" onClick={() => setPaused(false)}>
+              <button
+                className="btn btn-primary"
+                data-testid="btn-resume"
+                onClick={() => {
+                  if (ctrlRef.current) {
+                    ctrlRef.current.resumeWithPointerLock();
+                  } else {
+                    setPaused(false);
+                  }
+                }}
+              >
                 <Play size={16} /> Resume
               </button>
               <button

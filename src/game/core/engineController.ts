@@ -11,6 +11,8 @@ import {
 } from '@/game/core/constants';
 import { WorldSimulation } from '@/game/core/simulation';
 import type {
+  ActiveInputMode,
+  CameraControlStatus,
   GameMode,
   LevelDefinition,
   TimelineGroupId,
@@ -18,7 +20,12 @@ import type {
 import { InputManager } from '@/game/input/inputManager';
 import { SceneRenderer } from '@/game/rendering/sceneRenderer';
 import { useAppStore } from '@/state/useAppStore';
+import { DEFAULT_CAMERA_SETTINGS } from '@/storage/saveSystem';
 import { formatKeyCode, isTouchDevice } from '@/utils/math';
+
+export interface EngineCallbacks {
+  onCameraStateChange?: (status: CameraControlStatus, inputMode: ActiveInputMode) => void;
+}
 
 /**
  * Orchestrates the high-frequency 60 Hz simulation loop, Three.js SceneRenderer,
@@ -45,8 +52,15 @@ export class GameEngineController {
   private shownBeats = new Set<string>();
   private lastInfiniteTier = 1;
   private storeUnsub: (() => void) | null = null;
+  private callbacks: EngineCallbacks;
 
-  constructor(container: HTMLElement, level: LevelDefinition, mode: GameMode) {
+  constructor(
+    container: HTMLElement,
+    level: LevelDefinition,
+    mode: GameMode,
+    callbacks: EngineCallbacks = {}
+  ) {
+    this.callbacks = callbacks;
     const state = useAppStore.getState();
     const paletteItem = getCosmeticById(state.save.equipped.afterimagePaletteId);
     const maxAfterimages = isTouchDevice() ? MAX_AFTERIMAGES_MOBILE : MAX_AFTERIMAGES_DESKTOP;
@@ -62,12 +76,28 @@ export class GameEngineController {
     this.renderer.buildLevel(level);
 
     this.camera = new CameraController();
-    this.camera.setBaseZoom(state.settings.cameraZoom);
-    this.camera.reset(level.spawn, level.cameraPreset);
+    this.camera.setSmoothing(state.settings.cameraSmoothing);
+    this.camera.applyFov(this.renderer.camera, state.settings.cameraFov);
+    const useUserZoom =
+      Math.abs(state.settings.cameraZoom - DEFAULT_CAMERA_SETTINGS.cameraZoom) > 0.05;
+    const initialDist = useUserZoom
+      ? state.settings.cameraZoom
+      : (level.cameraPreset?.distance ?? state.settings.cameraZoom);
+    this.camera.reset(level.spawn, {
+      yaw: level.cameraPreset?.yaw ?? 0,
+      pitch: level.cameraPreset?.pitch ?? 0.42,
+      distance: initialDist,
+    });
 
     this.clock = new FixedTimestepClock();
     this.input = new InputManager();
     this.input.setBindings(state.settings.keyBindings);
+    this.input.configurePointer({
+      pointerLockMode: state.settings.pointerLockMode,
+      mouseDragMode: state.settings.mouseDragMode,
+      captureAllowed: this.isGameplayCaptureAllowed(state),
+      allowDragWhenUncapturable: state.timelineEditorOpen,
+    });
     this.input.attach(this.renderer.renderer.domElement, {
       onTimelineToggle: () => this.toggleTimelineEditor(),
       onFinishReset: () => this.finishRecordingAndReset(),
@@ -75,11 +105,19 @@ export class GameEngineController {
       onObjectivesToggle: () => {
         const s = useAppStore.getState();
         if (!s.paused && !s.timelineEditorOpen && !s.completionSummary) {
-          s.setObjectivesOpen(!s.objectivesOpen);
+          const next = !s.objectivesOpen;
+          if (next) this.input.exitPointerLock();
+          s.setObjectivesOpen(next);
         }
       },
       onPauseToggle: () => this.handleEscapeKey(),
       onMuteToggle: () => useAppStore.getState().toggleMute(),
+      onCycleCameraDistance: () => this.cycleCameraDistance(),
+      onCameraReset: () => this.resetCameraBehindPlayer(),
+      onPointerLockLost: () => this.handlePointerLockLost(),
+      onControlStateChange: (status, inputMode) => {
+        this.callbacks.onCameraStateChange?.(status, inputMode);
+      },
     });
 
     document.addEventListener('visibilitychange', this.onVisibilityChange);
@@ -87,12 +125,23 @@ export class GameEngineController {
     // Subscribe to settings/cosmetic changes without restarting WebGL
     let prevSettings = state.settings;
     let prevEquipped = state.save.equipped;
+    let prevCaptureAllowed = this.isGameplayCaptureAllowed(state);
+    let prevEditorOpen = state.timelineEditorOpen;
     this.storeUnsub = useAppStore.subscribe((next) => {
       if (next.settings !== prevSettings) {
+        const prevZoom = prevSettings.cameraZoom;
         prevSettings = next.settings;
         this.renderer.applySettings(next.settings);
         this.input.setBindings(next.settings.keyBindings);
-        this.camera.setBaseZoom(next.settings.cameraZoom);
+        this.camera.setSmoothing(next.settings.cameraSmoothing);
+        this.camera.applyFov(this.renderer.camera, next.settings.cameraFov);
+        if (Math.abs(next.settings.cameraZoom - prevZoom) > 0.01) {
+          this.camera.setBaseZoom(next.settings.cameraZoom);
+        }
+        this.input.configurePointer({
+          pointerLockMode: next.settings.pointerLockMode,
+          mouseDragMode: next.settings.mouseDragMode,
+        });
         this.syncKeyLabels();
       }
       if (next.save.equipped !== prevEquipped) {
@@ -100,6 +149,18 @@ export class GameEngineController {
         this.renderer.applyCosmetics(next.save.equipped);
         const pal = getCosmeticById(next.save.equipped.afterimagePaletteId);
         if (pal.paletteColors) this.sim.paletteColors = pal.paletteColors;
+      }
+      const captureAllowed = this.isGameplayCaptureAllowed(next);
+      if (captureAllowed !== prevCaptureAllowed || next.timelineEditorOpen !== prevEditorOpen) {
+        prevCaptureAllowed = captureAllowed;
+        prevEditorOpen = next.timelineEditorOpen;
+        this.input.configurePointer({
+          captureAllowed,
+          allowDragWhenUncapturable: next.timelineEditorOpen,
+        });
+        if (!captureAllowed) {
+          this.input.clearMovement();
+        }
       }
       this.clock.setPauseReason('manualPause', next.paused);
       this.clock.setPauseReason('timelineEditor', next.timelineEditorOpen);
@@ -122,6 +183,74 @@ export class GameEngineController {
 
     this.lastRafTime = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private isGameplayCaptureAllowed(st: ReturnType<typeof useAppStore.getState>): boolean {
+    return (
+      !st.paused &&
+      !st.timelineEditorOpen &&
+      !st.objectivesOpen &&
+      st.activeTerminal === null &&
+      st.completionSummary === null
+    );
+  }
+
+  private handlePointerLockLost(): void {
+    const st = useAppStore.getState();
+    if (!this.isGameplayCaptureAllowed(st)) return;
+    this.input.clearMovement();
+    st.setPaused(true);
+  }
+
+  /**
+   * Called from a valid user click gesture (e.g. Pause menu Resume button).
+   * Unpauses gameplay and re-requests pointer lock when auto pointer-lock mode is active.
+   */
+  public resumeWithPointerLock(): void {
+    const st = useAppStore.getState();
+    st.setPaused(false);
+    this.lastRafTime = performance.now();
+    this.input.configurePointer({
+      captureAllowed: true,
+      allowDragWhenUncapturable: false,
+    });
+    if (
+      st.settings.pointerLockMode === 'auto' &&
+      this.input.getActiveInputMode() !== 'touch' &&
+      !this.input.isPointerLockBlocked()
+    ) {
+      this.input.requestPointerLock(true);
+    }
+  }
+
+  /**
+   * Explicit click-to-lock action from the HUD status pill.
+   */
+  public requestCameraLock(): void {
+    const st = useAppStore.getState();
+    if (!this.isGameplayCaptureAllowed(st)) return;
+    this.input.requestPointerLock(st.settings.pointerLockMode === 'manual');
+  }
+
+  public cycleCameraDistance(): void {
+    const st = useAppStore.getState();
+    if (st.paused || st.activeTerminal || st.completionSummary) return;
+    const dist = this.camera.cycleDistancePreset();
+    const label =
+      dist <= 6 ? 'Close' : dist <= 10.5 ? 'Medium' : dist <= 14.5 ? 'Far' : 'Wide';
+    st.pushToast({
+      kind: 'info',
+      title: `Camera Distance: ${label} (${dist.toFixed(1)}m)`,
+    });
+  }
+
+  public resetCameraBehindPlayer(): void {
+    const st = useAppStore.getState();
+    if (!this.isGameplayCaptureAllowed(st)) return;
+    this.camera.resetBehindActor(
+      this.sim.player.yaw,
+      this.sim.level.cameraPreset?.pitch ?? 0.42
+    );
   }
 
   private syncKeyLabels(): void {
@@ -354,7 +483,15 @@ export class GameEngineController {
     st.setTimelineEditorOpen(false);
     st.dismissCompletion();
     this.sim.restartLevelCompletely();
-    this.camera.reset(this.sim.level.spawn, this.sim.level.cameraPreset);
+    const useUserZoom =
+      Math.abs(st.settings.cameraZoom - DEFAULT_CAMERA_SETTINGS.cameraZoom) > 0.05;
+    this.camera.reset(this.sim.level.spawn, {
+      yaw: this.sim.level.cameraPreset?.yaw ?? 0,
+      pitch: this.sim.level.cameraPreset?.pitch ?? 0.42,
+      distance: useUserZoom
+        ? st.settings.cameraZoom
+        : (this.sim.level.cameraPreset?.distance ?? st.settings.cameraZoom),
+    });
     this.startResetVisual('CHAMBER RESET · LOOP 01');
     this.drainAV();
     this.syncTimelinesToStore();
@@ -466,18 +603,44 @@ export class GameEngineController {
       }
     }
 
-    // Poll native Gamepad (if connected) & consume camera look / zoom deltas
+    // Poll native Gamepad (if connected) & consume camera look / zoom deltas by input source
     this.input.pollGamepad(dt);
     const look = this.input.consumeLookDelta();
-    if (look.dx !== 0 || look.dy !== 0) {
-      const sens = isTouchDevice() ? settings.touchSensitivity : settings.cameraSensitivity;
-      this.camera.applyLookDelta(look.dx, look.dy, sens);
-    }
-    if (look.wheel !== 0) {
-      this.camera.applyZoomDelta(look.wheel);
+    const appSt = useAppStore.getState();
+    const allowCameraLook =
+      this.isGameplayCaptureAllowed(appSt) || appSt.timelineEditorOpen;
+
+    if (allowCameraLook) {
+      if (look.mouseDx !== 0 || look.mouseDy !== 0) {
+        this.camera.applyLookDelta(look.mouseDx, look.mouseDy, {
+          sensitivityX: settings.cameraSensitivity,
+          sensitivityY: settings.cameraVerticalSensitivity,
+          invertX: settings.invertCameraX,
+          invertY: settings.invertCameraY,
+        });
+      }
+      if (look.touchDx !== 0 || look.touchDy !== 0) {
+        this.camera.applyLookDelta(look.touchDx, look.touchDy, {
+          sensitivityX: settings.touchSensitivity * 1.4,
+          sensitivityY: settings.touchSensitivity * 1.15,
+          invertX: settings.invertCameraX,
+          invertY: settings.invertCameraY,
+        });
+      }
+      if (look.padDx !== 0 || look.padDy !== 0) {
+        this.camera.applyLookDelta(look.padDx, look.padDy, {
+          sensitivityX: settings.cameraSensitivity,
+          sensitivityY: settings.cameraVerticalSensitivity,
+          invertX: settings.invertCameraX,
+          invertY: settings.invertCameraY,
+        });
+      }
+      if (look.wheel !== 0) {
+        this.camera.applyZoomDelta(look.wheel);
+      }
     }
 
-    const editorOpen = useAppStore.getState().timelineEditorOpen;
+    const editorOpen = appSt.timelineEditorOpen;
 
     // Advance authoritative 60 Hz simulation clock when active
     if (!this.clock.isPaused) {

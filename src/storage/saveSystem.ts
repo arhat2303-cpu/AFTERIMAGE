@@ -5,6 +5,8 @@ import type {
   GraphicsPreset,
   KeyBindings,
   LocalLeaderboardEntry,
+  MouseDragMode,
+  PointerLockMode,
   SaveData,
   SettingsData,
 } from '@/game/core/types';
@@ -27,7 +29,34 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   discard: 'KeyT',
   objectives: 'Tab',
   mute: 'KeyM',
+  cameraDistance: 'KeyV',
 };
+
+export const DEFAULT_CAMERA_SETTINGS: Pick<
+  SettingsData,
+  | 'cameraSensitivity'
+  | 'cameraVerticalSensitivity'
+  | 'invertCameraX'
+  | 'invertCameraY'
+  | 'cameraSmoothing'
+  | 'cameraZoom'
+  | 'cameraFov'
+  | 'pointerLockMode'
+  | 'mouseDragMode'
+> = {
+  cameraSensitivity: 1.0,
+  cameraVerticalSensitivity: 0.85,
+  invertCameraX: false,
+  invertCameraY: false,
+  cameraSmoothing: 0.35,
+  cameraZoom: 9.2,
+  cameraFov: 56,
+  pointerLockMode: 'auto',
+  mouseDragMode: 'both',
+};
+
+const VALID_POINTER_LOCK_MODES = new Set<PointerLockMode>(['auto', 'manual', 'off']);
+const VALID_MOUSE_DRAG_MODES = new Set<MouseDragMode>(['right', 'left', 'both']);
 
 export function createDefaultSettings(): SettingsData {
   return {
@@ -41,9 +70,8 @@ export function createDefaultSettings(): SettingsData {
     musicVolume: 0.45,
     sfxVolume: 0.8,
     muted: false,
-    cameraSensitivity: 1.0,
+    ...DEFAULT_CAMERA_SETTINGS,
     touchSensitivity: 1.1,
-    cameraZoom: 9.2,
     afterimageOpacity: 0.68,
     controlOpacity: 0.78,
     joystickSize: 1.0,
@@ -256,9 +284,28 @@ export function sanitizeSettingsData(raw: unknown): SettingsData {
     masterVolume: clamp(Number(o.masterVolume ?? def.masterVolume), 0, 1),
     musicVolume: clamp(Number(o.musicVolume ?? def.musicVolume), 0, 1),
     sfxVolume: clamp(Number(o.sfxVolume ?? def.sfxVolume), 0, 1),
-    cameraSensitivity: clamp(Number(o.cameraSensitivity ?? def.cameraSensitivity) || 1, 0.3, 2.5),
+    cameraSensitivity: clamp(Number(o.cameraSensitivity ?? def.cameraSensitivity) || 1, 0.1, 2.0),
+    cameraVerticalSensitivity: clamp(
+      Number(o.cameraVerticalSensitivity ?? def.cameraVerticalSensitivity) || 0.85,
+      0.1,
+      2.0
+    ),
+    invertCameraX: Boolean(o.invertCameraX ?? def.invertCameraX),
+    invertCameraY: Boolean(o.invertCameraY ?? def.invertCameraY),
+    cameraSmoothing: clamp(
+      Number.isFinite(Number(o.cameraSmoothing)) ? Number(o.cameraSmoothing) : def.cameraSmoothing,
+      0,
+      1
+    ),
+    cameraFov: clamp(Number(o.cameraFov ?? def.cameraFov) || 56, 50, 100),
+    pointerLockMode: VALID_POINTER_LOCK_MODES.has(o.pointerLockMode as PointerLockMode)
+      ? (o.pointerLockMode as PointerLockMode)
+      : def.pointerLockMode,
+    mouseDragMode: VALID_MOUSE_DRAG_MODES.has(o.mouseDragMode as MouseDragMode)
+      ? (o.mouseDragMode as MouseDragMode)
+      : def.mouseDragMode,
     touchSensitivity: clamp(Number(o.touchSensitivity ?? def.touchSensitivity) || 1, 0.3, 2.5),
-    cameraZoom: clamp(Number(o.cameraZoom ?? def.cameraZoom) || 9.2, 4.5, 14),
+    cameraZoom: clamp(Number(o.cameraZoom ?? def.cameraZoom) || 9.2, 3.0, 18.0),
     afterimageOpacity: clamp(Number(o.afterimageOpacity ?? def.afterimageOpacity) || 0.68, 0.2, 1),
     controlOpacity: clamp(Number(o.controlOpacity ?? def.controlOpacity) || 0.78, 0.25, 1),
     joystickSize: clamp(Number(o.joystickSize ?? def.joystickSize) || 1, 0.75, 1.35),

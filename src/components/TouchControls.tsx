@@ -5,16 +5,17 @@ import { useAppStore } from '@/state/useAppStore';
 
 interface Props {
   controller: GameEngineController | null;
+  touchInputActive?: boolean;
 }
 
 /**
  * Multi-touch virtual controls optimized for iPad and mobile Safari.
  * Supports simultaneous joystick movement, right-side camera drag, jump, sprint, interact, and grab.
+ * Non-blocking for desktop mouse / external trackpad users on hybrid touch devices.
  */
-export function TouchControls({ controller }: Props) {
+export function TouchControls({ controller, touchInputActive = true }: Props) {
   const opacity = useAppStore((s) => s.settings.controlOpacity);
   const joyScale = useAppStore((s) => s.settings.joystickSize);
-  const touchSens = useAppStore((s) => s.settings.touchSensitivity);
 
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const [sprintOn, setSprintOn] = useState(false);
@@ -53,21 +54,26 @@ export function TouchControls({ controller }: Props) {
 
   return (
     <div className="touch-layer" style={{ opacity }} data-testid="touch-controls">
-      {/* Right-side invisible camera orbit drag surface */}
+      {/* Right-side invisible camera orbit drag surface (passes mouse clicks through on hybrid devices) */}
       <div
         className="touch-look-zone"
+        style={{ pointerEvents: touchInputActive ? 'auto' : 'none' }}
         onPointerDown={(e) => {
+          if (e.pointerType === 'mouse') return;
           if (lookPointerId.current !== null) return;
+          e.preventDefault();
           lookPointerId.current = e.pointerId;
           lookLast.current = { x: e.clientX, y: e.clientY };
           e.currentTarget.setPointerCapture?.(e.pointerId);
         }}
         onPointerMove={(e) => {
           if (e.pointerId !== lookPointerId.current) return;
+          e.preventDefault();
           const dx = e.clientX - lookLast.current.x;
           const dy = e.clientY - lookLast.current.y;
           lookLast.current = { x: e.clientX, y: e.clientY };
-          controller?.input.addTouchLookDelta(dx * 1.45 * touchSens, dy * 1.2 * touchSens);
+          // Sensitivity is applied once inside GameEngineController (prevents double scaling)
+          controller?.input.addTouchLookDelta(dx, dy);
         }}
         onPointerUp={(e) => {
           if (e.pointerId === lookPointerId.current) lookPointerId.current = null;

@@ -204,13 +204,101 @@ export function resolveCubeCollisions(
 }
 
 /**
- * Ray-vs-OBB camera collision test: returns closest fraction [minFrac, 1] along origin -> desired.
+ * Single ray-vs-OBB segment test returning first hit fraction in [0, maxT] or null.
+ */
+function raySegmentVsObb(
+  originX: number,
+  originY: number,
+  originZ: number,
+  dirX: number,
+  dirY: number,
+  dirZ: number,
+  maxT: number,
+  b: SolidBoxCollider
+): number | null {
+  const ox = originX - b.cx;
+  const oy = originY - b.cy;
+  const oz = originZ - b.cz;
+  let lox = ox;
+  let loz = oz;
+  let ldx = dirX;
+  let ldz = dirZ;
+  if (b.rotationY !== 0) {
+    const c = Math.cos(-b.rotationY);
+    const s = Math.sin(-b.rotationY);
+    lox = ox * c - oz * s;
+    loz = ox * s + oz * c;
+    ldx = dirX * c - dirZ * s;
+    ldz = dirX * s + dirZ * c;
+  }
+
+  let tMin = 0;
+  let tMax = maxT;
+
+  // X slab
+  if (Math.abs(ldx) < 1e-7) {
+    if (lox < -b.hx || lox > b.hx) return null;
+  } else {
+    let t1 = (-b.hx - lox) / ldx;
+    let t2 = (b.hx - lox) / ldx;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+
+  // Y slab
+  if (Math.abs(dirY) < 1e-7) {
+    if (oy < -b.hy || oy > b.hy) return null;
+  } else {
+    let t1 = (-b.hy - oy) / dirY;
+    let t2 = (b.hy - oy) / dirY;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+
+  // Z slab
+  if (Math.abs(ldz) < 1e-7) {
+    if (loz < -b.hz || loz > b.hz) return null;
+  } else {
+    let t1 = (-b.hz - loz) / ldz;
+    let t2 = (b.hz - loz) / ldz;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+
+  return tMin > 0.005 ? tMin : null;
+}
+
+/**
+ * Multi-ray swept sphere/near-plane camera collision cast against solid OBB colliders
+ * (walls, floors, ceilings, platforms, doors, elevators, bridges).
+ * Casts a center ray plus 4 orthogonal near-plane whisker rays to eliminate corner clipping.
+ * Returns closest safe fraction [minFrac, 1] along origin -> desired.
  */
 export function raycastCameraDistance(
   origin: Vec3,
   desired: Vec3,
   colliders: SolidBoxCollider[],
-  padding = 0.35
+  padding = 0.38,
+  whiskerRadius = 0.24,
+  minClearance = 1.55
 ): number {
   const dirX = desired.x - origin.x;
   const dirY = desired.y - origin.y;
@@ -218,65 +306,58 @@ export function raycastCameraDistance(
   const totalLen = Math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
   if (totalLen < 0.01) return 1;
 
+  const invLen = 1 / totalLen;
+  const fx = dirX * invLen;
+  const fy = dirY * invLen;
+  const fz = dirZ * invLen;
+
+  // Build orthonormal basis perpendicular to ray for swept near-plane whiskers
+  const upRefX = Math.abs(fy) > 0.96 ? 1 : 0;
+  const upRefY = Math.abs(fy) > 0.96 ? 0 : 1;
+  const upRefZ = 0;
+
+  let rx = fy * upRefZ - fz * upRefY;
+  let ry = fz * upRefX - fx * upRefZ;
+  let rz = fx * upRefY - fy * upRefX;
+  const rLen = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
+  rx /= rLen;
+  ry /= rLen;
+  rz /= rLen;
+
+  const ux = ry * fz - rz * fy;
+  const uy = rz * fx - rx * fz;
+  const uz = rx * fy - ry * fx;
+
+  const offsets: Array<[number, number, number]> = [
+    [0, 0, 0],
+    [rx * whiskerRadius, ry * whiskerRadius, rz * whiskerRadius],
+    [-rx * whiskerRadius, -ry * whiskerRadius, -rz * whiskerRadius],
+    [ux * whiskerRadius, uy * whiskerRadius, uz * whiskerRadius],
+    [-ux * whiskerRadius, -uy * whiskerRadius, -uz * whiskerRadius],
+  ];
+
+  const minFrac = Math.min(0.95, Math.max(0.16, minClearance / totalLen));
+  const padFrac = padding / totalLen;
   let closestT = 1;
 
   for (let i = 0; i < colliders.length; i++) {
     const b = colliders[i];
     if (!b.blocksCamera) continue;
 
-    // Transform ray into box local frame
-    const ox = origin.x - b.cx;
-    const oy = origin.y - b.cy;
-    const oz = origin.z - b.cz;
-    let lox = ox;
-    let loz = oz;
-    let ldx = dirX;
-    let ldz = dirZ;
-    if (b.rotationY !== 0) {
-      const c = Math.cos(-b.rotationY);
-      const s = Math.sin(-b.rotationY);
-      lox = ox * c - oz * s;
-      loz = ox * s + oz * c;
-      ldx = dirX * c - dirZ * s;
-      ldz = dirX * s + dirZ * c;
-    }
-
-    let tMin = 0;
-    let tMax = closestT;
-
-    const axes: Array<[number, number, number]> = [
-      [lox, ldx, b.hx],
-      [oy, dirY, b.hy],
-      [loz, ldz, b.hz],
-    ];
-
-    let hit = true;
-    for (const [o, d, h] of axes) {
-      if (Math.abs(d) < 1e-7) {
-        if (o < -h || o > h) {
-          hit = false;
-          break;
-        }
-      } else {
-        let t1 = (-h - o) / d;
-        let t2 = (h - o) / d;
-        if (t1 > t2) {
-          const tmp = t1;
-          t1 = t2;
-          t2 = tmp;
-        }
-        tMin = Math.max(tMin, t1);
-        tMax = Math.min(tMax, t2);
-        if (tMin > tMax) {
-          hit = false;
-          break;
-        }
+    for (let k = 0; k < offsets.length; k++) {
+      const [wx, wy, wz] = offsets[k];
+      // Fan slightly from player target out to full near-plane radius at desired position
+      const ox = origin.x + wx * 0.25;
+      const oy = origin.y + wy * 0.25;
+      const oz = origin.z + wz * 0.25;
+      const rdx = dirX + wx * 0.75;
+      const rdy = dirY + wy * 0.75;
+      const rdz = dirZ + wz * 0.75;
+      const hitT = raySegmentVsObb(ox, oy, oz, rdx, rdy, rdz, closestT, b);
+      if (hitT !== null && hitT < closestT) {
+        const paddedT = Math.max(minFrac, hitT - padFrac);
+        if (paddedT < closestT) closestT = paddedT;
       }
-    }
-
-    if (hit && tMin > 0.02 && tMin < closestT) {
-      const paddedT = Math.max(0.22, tMin - padding / totalLen);
-      if (paddedT < closestT) closestT = paddedT;
     }
   }
 

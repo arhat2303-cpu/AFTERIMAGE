@@ -1775,7 +1775,12 @@ export class WorldSimulation {
         hz: b.size.z * 0.5,
         rotationY: b.rotationY ?? 0,
         kind: 'static',
-        blocksCamera: b.kind === 'wall' || b.kind === 'pillar',
+        blocksCamera:
+          b.kind === 'wall' ||
+          b.kind === 'pillar' ||
+          b.kind === 'floor' ||
+          b.kind === 'platform' ||
+          b.kind === 'glass',
       });
     }
 
@@ -1814,6 +1819,7 @@ export class WorldSimulation {
         deltaX: st.position.x - st.prevPosition.x,
         deltaY: st.position.y - st.prevPosition.y,
         deltaZ: st.position.z - st.prevPosition.z,
+        blocksCamera: true,
       });
     }
 
@@ -1832,6 +1838,7 @@ export class WorldSimulation {
         deltaX: 0,
         deltaY: st.position.y - st.prevPosition.y,
         deltaZ: 0,
+        blocksCamera: true,
       });
     }
 
@@ -1848,6 +1855,7 @@ export class WorldSimulation {
         rotationY: st.angle,
         kind: 'rotating',
         deltaAngle: st.angle - st.prevAngle,
+        blocksCamera: true,
       });
     }
 
@@ -1864,6 +1872,7 @@ export class WorldSimulation {
         hz: br.size.z * 0.5,
         rotationY: br.rotationY ?? 0,
         kind: 'bridge',
+        blocksCamera: true,
       });
     }
 
@@ -1884,6 +1893,7 @@ export class WorldSimulation {
         hz: sz.z * 0.5,
         rotationY: 0,
         kind: 'bridge',
+        blocksCamera: true,
       });
     }
 

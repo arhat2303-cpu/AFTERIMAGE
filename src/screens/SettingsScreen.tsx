@@ -8,9 +8,15 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { GraphicsPreset, KeyBindings } from '@/game/core/types';
+import type {
+  GraphicsPreset,
+  KeyBindings,
+  MouseDragMode,
+  PointerLockMode,
+} from '@/game/core/types';
 import { useAppStore } from '@/state/useAppStore';
 import {
+  DEFAULT_CAMERA_SETTINGS,
   DEFAULT_KEY_BINDINGS,
   exportSaveJson,
   importSaveJson,
@@ -31,6 +37,7 @@ const BINDING_LABELS: Array<{ key: keyof KeyBindings; label: string }> = [
   { key: 'discard', label: 'Discard & Retry' },
   { key: 'objectives', label: 'Objectives & Hints' },
   { key: 'mute', label: 'Mute Audio' },
+  { key: 'cameraDistance', label: 'Cycle Camera Distance' },
 ];
 
 export function SettingsScreen() {
@@ -262,23 +269,146 @@ export function SettingsScreen() {
 
           {/* Camera, Afterimages & Touch */}
           <section className="glass-panel" style={{ padding: 20 }}>
-            <h2 style={{ margin: '0 0 8px', fontSize: '1rem', color: 'var(--cyan)' }}>
-              Camera, Afterimages &amp; Touch
-            </h2>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <h2 style={{ margin: 0, fontSize: '1rem', color: 'var(--cyan)' }}>
+                Camera, Afterimages &amp; Touch
+              </h2>
+              <button
+                className="btn btn-secondary btn-xs"
+                data-testid="btn-reset-camera-settings"
+                onClick={() => {
+                  updateSettings({ ...DEFAULT_CAMERA_SETTINGS });
+                  pushToast({ kind: 'info', title: 'Camera settings restored to defaults.' });
+                }}
+              >
+                <RotateCcw size={12} /> Reset Camera
+              </button>
+            </div>
             <div className="setting-row">
-              <span>Mouse Camera Sensitivity ({settings.cameraSensitivity.toFixed(1)}×)</span>
+              <span>Mouse Sensitivity ({Math.round(settings.cameraSensitivity * 100)}%)</span>
               <input
                 type="range"
                 className="range-input"
-                min={0.3}
-                max={2.5}
-                step={0.1}
+                data-testid="slider-mouse-sensitivity"
+                min={0.1}
+                max={2.0}
+                step={0.05}
                 value={settings.cameraSensitivity}
                 onChange={(e) => updateSettings({ cameraSensitivity: Number(e.target.value) })}
               />
             </div>
             <div className="setting-row">
-              <span>Touch Camera Sensitivity ({settings.touchSensitivity.toFixed(1)}×)</span>
+              <span>Vertical Sensitivity ({Math.round(settings.cameraVerticalSensitivity * 100)}%)</span>
+              <input
+                type="range"
+                className="range-input"
+                data-testid="slider-vertical-sensitivity"
+                min={0.1}
+                max={2.0}
+                step={0.05}
+                value={settings.cameraVerticalSensitivity}
+                onChange={(e) => updateSettings({ cameraVerticalSensitivity: Number(e.target.value) })}
+              />
+            </div>
+            <div className="setting-row">
+              <span>Invert Horizontal Axis</span>
+              <Toggle
+                value={settings.invertCameraX}
+                onChange={(v) => updateSettings({ invertCameraX: v })}
+                testId="toggle-invert-x"
+              />
+            </div>
+            <div className="setting-row">
+              <span>Invert Vertical Axis</span>
+              <Toggle
+                value={settings.invertCameraY}
+                onChange={(v) => updateSettings({ invertCameraY: v })}
+                testId="toggle-invert-y"
+              />
+            </div>
+            <div className="setting-row">
+              <span>Camera Smoothing ({Math.round(settings.cameraSmoothing * 100)}%)</span>
+              <input
+                type="range"
+                className="range-input"
+                data-testid="slider-camera-smoothing"
+                min={0}
+                max={1}
+                step={0.05}
+                value={settings.cameraSmoothing}
+                onChange={(e) => updateSettings({ cameraSmoothing: Number(e.target.value) })}
+              />
+            </div>
+            <div className="setting-row">
+              <span>Camera Distance ({settings.cameraZoom.toFixed(1)}m)</span>
+              <input
+                type="range"
+                className="range-input"
+                data-testid="slider-camera-distance"
+                min={3.0}
+                max={18.0}
+                step={0.2}
+                value={settings.cameraZoom}
+                onChange={(e) => updateSettings({ cameraZoom: Number(e.target.value) })}
+              />
+            </div>
+            <div className="setting-row">
+              <span>Field of View ({Math.round(settings.cameraFov)}°)</span>
+              <input
+                type="range"
+                className="range-input"
+                data-testid="slider-camera-fov"
+                min={50}
+                max={100}
+                step={1}
+                value={settings.cameraFov}
+                onChange={(e) => updateSettings({ cameraFov: Number(e.target.value) })}
+              />
+            </div>
+            <div className="setting-row">
+              <span>Pointer Lock Mode</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {(
+                  [
+                    { id: 'auto', label: 'Auto (Click)' },
+                    { id: 'manual', label: 'Manual' },
+                    { id: 'off', label: 'Off (Drag)' },
+                  ] as Array<{ id: PointerLockMode; label: string }>
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    data-testid={`btn-pointer-lock-${m.id}`}
+                    className={`btn btn-xs ${settings.pointerLockMode === m.id ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => updateSettings({ pointerLockMode: m.id })}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="setting-row">
+              <span>Mouse Drag Mode (Fallback / Unlocked)</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {(
+                  [
+                    { id: 'right', label: 'Right Drag' },
+                    { id: 'left', label: 'Left Drag' },
+                    { id: 'both', label: 'Left & Right' },
+                  ] as Array<{ id: MouseDragMode; label: string }>
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    data-testid={`btn-drag-mode-${m.id}`}
+                    className={`btn btn-xs ${settings.mouseDragMode === m.id ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => updateSettings({ mouseDragMode: m.id })}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="setting-row">
+              <span>Touch Camera Sensitivity ({Math.round(settings.touchSensitivity * 100)}%)</span>
               <input
                 type="range"
                 className="range-input"
@@ -287,18 +417,6 @@ export function SettingsScreen() {
                 step={0.1}
                 value={settings.touchSensitivity}
                 onChange={(e) => updateSettings({ touchSensitivity: Number(e.target.value) })}
-              />
-            </div>
-            <div className="setting-row">
-              <span>Default Camera Zoom ({settings.cameraZoom.toFixed(1)}m)</span>
-              <input
-                type="range"
-                className="range-input"
-                min={4.5}
-                max={14}
-                step={0.5}
-                value={settings.cameraZoom}
-                onChange={(e) => updateSettings({ cameraZoom: Number(e.target.value) })}
               />
             </div>
             <div className="setting-row">
@@ -425,7 +543,10 @@ export function SettingsScreen() {
               ))}
             </div>
             <p style={{ margin: '12px 0 0', fontSize: '0.76rem', color: 'var(--text-dim)' }}>
-              Gamepad supported automatically: Left Stick Move · Right Stick Look · A Jump · X Interact · B Grab · Y Reset &amp; Record · LB Sprint · RB Discard · View/Back Timeline · Menu/Start Pause · D-Pad Zoom.
+              Camera Controls: Click canvas for free 360° Pointer Lock mouse look (or drag in fallback mode) · Scroll Wheel Zoom · Middle Mouse Reset Behind Player · {formatKeyCode(settings.keyBindings.cameraDistance ?? 'KeyV')} Cycle Distance · Esc Release Cursor &amp; Pause.
+            </p>
+            <p style={{ margin: '6px 0 0', fontSize: '0.76rem', color: 'var(--text-dim)' }}>
+              Gamepad supported automatically: Left Stick Move · Right Stick Look · R3 Center Camera · A Jump · X Interact · B Grab · Y Reset &amp; Record · LB Sprint · RB Discard · View/Back Timeline · Menu/Start Pause · D-Pad Zoom.
             </p>
           </section>
 

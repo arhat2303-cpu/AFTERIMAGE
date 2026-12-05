@@ -610,9 +610,20 @@ export interface KeyBindings {
   discard: string;
   objectives: string;
   mute: string;
+  cameraDistance: string;
 }
 
 export type GraphicsPreset = 'low' | 'medium' | 'high' | 'ultra';
+export type PointerLockMode = 'auto' | 'manual' | 'off';
+export type MouseDragMode = 'right' | 'left' | 'both';
+export type ActiveInputMode = 'mouse' | 'touch' | 'gamepad';
+export type CameraControlStatus =
+  | 'locked'
+  | 'click_to_lock'
+  | 'drag_fallback'
+  | 'drag_manual'
+  | 'drag_only'
+  | 'touch';
 
 export interface SettingsData {
   graphicsPreset: GraphicsPreset;
@@ -625,9 +636,16 @@ export interface SettingsData {
   musicVolume: number; // 0 .. 1
   sfxVolume: number; // 0 .. 1
   muted: boolean;
-  cameraSensitivity: number; // 0.3 .. 2.5
+  cameraSensitivity: number; // 0.1 .. 2.0 (10% .. 200%)
+  cameraVerticalSensitivity: number; // 0.1 .. 2.0 (10% .. 200%)
+  invertCameraX: boolean;
+  invertCameraY: boolean;
+  cameraSmoothing: number; // 0 .. 1
+  cameraFov: number; // 50 .. 100 degrees
+  pointerLockMode: PointerLockMode;
+  mouseDragMode: MouseDragMode;
   touchSensitivity: number; // 0.3 .. 2.5
-  cameraZoom: number; // 4.5 .. 14
+  cameraZoom: number; // 3.0 .. 18.0
   afterimageOpacity: number; // 0.2 .. 1.0
   controlOpacity: number; // 0.25 .. 1.0
   joystickSize: number; // 0.75 .. 1.35

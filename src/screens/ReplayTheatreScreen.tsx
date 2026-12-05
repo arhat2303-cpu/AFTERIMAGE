@@ -108,8 +108,15 @@ export function ReplayTheatreScreen() {
       rendererRef.current = renderer;
 
       const cam = new CameraController();
+      cam.setSmoothing(settings.cameraSmoothing);
+      cam.applyFov(renderer.camera, settings.cameraFov);
       cam.reset(level.spawn, { yaw: 0, pitch: 0.45, distance: 11 });
       input = new InputManager();
+      input.configurePointer({
+        pointerLockMode: 'off',
+        mouseDragMode: 'both',
+        captureAllowed: true,
+      });
       input.attach(renderer.renderer.domElement, {});
 
       const clock = new FixedTimestepClock();
@@ -126,7 +133,12 @@ export function ReplayTheatreScreen() {
 
         const look = input!.consumeLookDelta();
         if (look.dx !== 0 || look.dy !== 0) {
-          cam.applyLookDelta(look.dx, look.dy, settings.cameraSensitivity);
+          cam.applyLookDelta(look.dx, look.dy, {
+            sensitivityX: settings.cameraSensitivity,
+            sensitivityY: settings.cameraVerticalSensitivity,
+            invertX: settings.invertCameraX,
+            invertY: settings.invertCameraY,
+          });
         }
         if (look.wheel !== 0) cam.applyZoomDelta(look.wheel);
 
