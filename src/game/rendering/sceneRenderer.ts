@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { getCosmeticById } from '@/data/cosmetics';
 import { WORLD_THEMES, type WorldTheme } from '@/data/worlds';
 import { animateRobotRig } from '@/game/animation/characterAnimator';
@@ -95,6 +99,8 @@ export class SceneRenderer {
   private hemiLight: THREE.HemisphereLight;
   private dirLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
 
   private playerRig: RobotRig | null = null;
   private afterimageVisuals = new Map<string, AfterimageVisual>();
@@ -200,7 +206,38 @@ export class SceneRenderer {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.composer) {
+      this.composer.setPixelRatio(dpr);
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(w, h);
+    }
   };
+
+  private syncPostProcessing(): void {
+    const want = Boolean(this.settings.postProcessing && !this.settings.reducedFlashing);
+    if (want && !this.composer) {
+      try {
+        const w = Math.max(1, this.container.clientWidth);
+        const h = Math.max(1, this.container.clientHeight);
+        const composer = new EffectComposer(this.renderer);
+        composer.addPass(new RenderPass(this.scene, this.camera));
+        const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.42, 0.86);
+        composer.addPass(bloom);
+        composer.addPass(new OutputPass());
+        this.composer = composer;
+        this.bloomPass = bloom;
+      } catch {
+        this.composer = null;
+        this.bloomPass = null;
+      }
+    } else if (!want && this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+      this.bloomPass = null;
+    }
+  }
 
   public applySettings(settings: SettingsData): void {
     this.settings = settings;
@@ -211,6 +248,7 @@ export class SceneRenderer {
       reducedMotion: settings.reducedMotion,
       reducedFlashing: settings.reducedFlashing,
     });
+    this.syncPostProcessing();
     this.handleResize();
   }
 
@@ -1302,6 +1340,74 @@ export class SceneRenderer {
         this.decoGroup.add(slab);
         this.decoSpinners.push({ obj: slab, speedX: 0, speedY: 0.08 * (i % 2 ? 1 : -1), speedZ: 0, bobAmp: 0.9, baseY: slab.position.y });
       }
+    } else if (worldId === 'mirror') {
+      // World 06: Instanced glacier-glass prism spires (single draw call) + twin halo rings
+      const spireGeo = this.track(new THREE.OctahedronGeometry(2.2, 0));
+      const spireMat = this.track(
+        new THREE.MeshStandardMaterial({
+          color: '#BAE6FD',
+          metalness: 0.55,
+          roughness: 0.12,
+          transparent: true,
+          opacity: 0.78,
+        })
+      );
+      const count = 20;
+      const inst = new THREE.InstancedMesh(spireGeo, spireMat, count);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < count; i++) {
+        const a = (i / count) * Math.PI * 2;
+        const rad = 32 + (i % 3) * 11;
+        dummy.position.set(Math.cos(a) * rad, (i % 4) * 4 - 4, Math.sin(a) * rad);
+        dummy.scale.set(0.8 + (i % 3) * 0.25, 3.2 + (i % 4) * 1.4, 0.8 + (i % 3) * 0.25);
+        dummy.rotation.y = a;
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      this.decoGroup.add(inst);
+
+      const prismRing = new THREE.Mesh(
+        this.track(new THREE.TorusGeometry(30, 0.18, 12, 84)),
+        this.track(new THREE.MeshBasicMaterial({ color: '#38BDF8', transparent: true, opacity: 0.5 }))
+      );
+      prismRing.rotation.x = Math.PI / 2 - 0.16;
+      prismRing.position.y = 14;
+      this.decoGroup.add(prismRing);
+      this.decoSpinners.push({ obj: prismRing, speedX: 0.02, speedY: 0.05, speedZ: 0.03 });
+    } else if (worldId === 'foundry') {
+      // World 07: Instanced obsidian bronze foundry monoliths + rotating golden astrolabe rings
+      const colGeo = this.track(new THREE.BoxGeometry(2.2, 18, 2.2));
+      const colMat = this.track(
+        new THREE.MeshStandardMaterial({ color: '#1F2433', metalness: 0.72, roughness: 0.28 })
+      );
+      const count = 18;
+      const inst = new THREE.InstancedMesh(colGeo, colMat, count);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < count; i++) {
+        const a = (i / count) * Math.PI * 2;
+        const rad = 36 + (i % 2) * 10;
+        dummy.position.set(Math.cos(a) * rad, -2 + (i % 3) * 3, Math.sin(a) * rad);
+        dummy.scale.set(1, 0.75 + (i % 4) * 0.35, 1);
+        dummy.rotation.y = a + 0.3;
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      this.decoGroup.add(inst);
+
+      const amberMat = this.track(new THREE.MeshBasicMaterial({ color: '#F59E0B', transparent: true, opacity: 0.55 }));
+      const cyanMat = this.track(new THREE.MeshBasicMaterial({ color: '#22D3EE', transparent: true, opacity: 0.42 }));
+      const astro1 = new THREE.Mesh(this.track(new THREE.TorusGeometry(35, 0.28, 12, 96)), amberMat);
+      astro1.rotation.set(0.42, 0.1, 0.2);
+      this.decoGroup.add(astro1);
+      this.decoSpinners.push({ obj: astro1, speedX: 0.02, speedY: 0.07, speedZ: -0.02 });
+
+      const astro2 = new THREE.Mesh(this.track(new THREE.TorusGeometry(27, 0.16, 10, 72)), cyanMat);
+      astro2.position.y = 11;
+      astro2.rotation.set(Math.PI / 2 + 0.25, 0, 0);
+      this.decoGroup.add(astro2);
+      this.decoSpinners.push({ obj: astro2, speedX: -0.03, speedY: -0.06, speedZ: 0.04 });
     }
   }
 
@@ -1632,12 +1738,19 @@ export class SceneRenderer {
   }
 
   public render(): void {
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer && this.settings.postProcessing && !this.settings.reducedFlashing) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   public dispose(): void {
     window.removeEventListener('resize', this.handleResize);
     this.resizeObserver?.disconnect();
+    this.composer?.dispose();
+    this.composer = null;
+    this.bloomPass = null;
     this.clearLevelScene();
     if (this.skyMesh) {
       this.scene.remove(this.skyMesh);

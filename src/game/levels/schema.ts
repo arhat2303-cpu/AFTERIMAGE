@@ -40,7 +40,15 @@ export function baseLevel(
   };
 }
 
-const VALID_WORLDS = new Set<WorldThemeId>(['vault', 'sky', 'factory', 'city', 'void']);
+const VALID_WORLDS = new Set<WorldThemeId>([
+  'vault',
+  'sky',
+  'factory',
+  'city',
+  'void',
+  'mirror',
+  'foundry',
+]);
 const VALID_OPS = new Set([
   'SIGNAL',
   'AND',
@@ -110,7 +118,7 @@ export function validateLevelData(raw: unknown): ValidationResult {
     errors.push('Invalid or missing string field "name".');
   }
   if (typeof obj.worldId !== 'string' || !VALID_WORLDS.has(obj.worldId as WorldThemeId)) {
-    errors.push('Field "worldId" must be one of: vault, sky, factory, city, void.');
+    errors.push('Field "worldId" must be one of: vault, sky, factory, city, void, mirror, foundry.');
   }
   if (!isVec3(obj.spawn)) {
     errors.push('Field "spawn" must be a valid {x, y, z} vector.');

@@ -11,3 +11,11 @@ if (rootEl) {
     </StrictMode>
   );
 }
+
+// Register offline caching Service Worker strictly in production builds
+const isProd = (import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD === true;
+if (isProd && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+  });
+}

@@ -31,7 +31,7 @@ export function CampaignScreen() {
           <div>
             <h1 className="subscreen-title">Campaign · CHRONOS Institute</h1>
             <div style={{ fontSize: '0.76rem', color: 'var(--text-dim)' }}>
-              5 Architectural Worlds · 10 Synchronized Chambers · All Unlocked to Explore
+              {WORLD_ORDER.length} Architectural Worlds · {CAMPAIGN_LEVELS.length} Synchronized Chambers · All Unlocked to Explore
             </div>
           </div>
         </div>
@@ -52,7 +52,7 @@ export function CampaignScreen() {
               <span style={{ fontSize: '0.66rem', color: 'var(--cyan)', fontWeight: 700 }}>
                 ALL WORLDS
               </span>
-              <strong style={{ fontSize: '0.9rem' }}>10 Levels</strong>
+              <strong style={{ fontSize: '0.9rem' }}>{CAMPAIGN_LEVELS.length} Levels</strong>
             </button>
             {WORLD_ORDER.map((wid) => {
               const w = WORLD_THEMES[wid];

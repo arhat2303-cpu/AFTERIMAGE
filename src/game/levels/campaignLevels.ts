@@ -1,4 +1,5 @@
 import type { LevelDefinition } from '@/game/core/types';
+import { EXPANSION_CAMPAIGN_LEVELS } from './expansionLevels';
 import { baseLevel } from './schema';
 
 export const CAMPAIGN_LEVELS: LevelDefinition[] = [
@@ -1137,6 +1138,9 @@ export const CAMPAIGN_LEVELS: LevelDefinition[] = [
       },
     ],
   }),
+
+  // Worlds 06 & 07 — Expansion Campaign (Levels 11–20)
+  ...EXPANSION_CAMPAIGN_LEVELS,
 ];
 
 export function getCampaignLevelById(id: string): LevelDefinition | undefined {

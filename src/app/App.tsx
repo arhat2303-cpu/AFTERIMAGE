@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { ToastLayer } from '@/components/ToastLayer';
 import { soundEngine } from '@/game/audio/soundEngine';
+import { decodeLevelShareCode, extractLevelCodeFromInput } from '@/game/levels/shareCode';
 import { AchievementsScreen } from '@/screens/AchievementsScreen';
 import { CampaignScreen } from '@/screens/CampaignScreen';
 import { CollectionScreen } from '@/screens/CollectionScreen';
@@ -20,6 +21,30 @@ export function App() {
 
   useEffect(() => {
     void hydrateAsync();
+
+    // Open shared custom level from #level=AI1_... URL hash (strictly schema-validated, zero code execution)
+    const checkHashLevel = async () => {
+      const code = extractLevelCodeFromInput(window.location.hash);
+      if (!code) return;
+      const res = await decodeLevelShareCode(code);
+      if (res.valid && res.level) {
+        const st = useAppStore.getState();
+        st.openEditor(res.level);
+        st.pushToast({
+          kind: 'info',
+          title: `Loaded shared level "${res.level.name}"`,
+          subtitle: 'Click Test Level to play or Save to keep locally.',
+        });
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } else {
+        useAppStore.getState().pushToast({
+          kind: 'warning',
+          title: 'Invalid shared level link',
+          subtitle: res.errors[0],
+        });
+      }
+    };
+    void checkHashLevel();
 
     // Respect browser autoplay policies: unlock Web Audio smoothly on first user interaction
     const unlockOnce = () => {

@@ -116,7 +116,11 @@ export function ModesScreen() {
                 <div key={lvl.id} className="level-card" style={{ borderTop: '3px solid var(--violet)' }}>
                   <div>
                     <span className={`tag ${cleared ? 'tag-emerald' : 'tag-violet'}`}>
-                      {cleared ? 'RESOLVED ✓' : 'PARADOX TRIAL'}
+                      {cleared
+                        ? 'RESOLVED ✓'
+                        : lvl.initialTimelines?.length
+                          ? `PRE-SEEDED · ${lvl.initialTimelines.length} ECHO${lvl.initialTimelines.length === 1 ? '' : 'ES'}`
+                          : 'PARADOX TRIAL'}
                     </span>
                     <h3 style={{ margin: '8px 0 4px' }}>{lvl.name}</h3>
                     <p style={{ fontSize: '0.83rem', color: 'var(--text-muted)' }}>{lvl.objective}</p>

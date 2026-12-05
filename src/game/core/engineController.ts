@@ -301,6 +301,7 @@ export class GameEngineController {
     const st = useAppStore.getState();
     if (st.paused || st.timelineEditorOpen || st.completionSummary || this.resetTimer >= 0) return;
 
+    this.input.vibrateGamepad(0.26, 110);
     const wasReplacing = this.sim.replacingTimelineId !== null;
     const prevCount = this.sim.timelineManager.getAll().length;
     const loopStats = this.sim.drainLoopStats();
@@ -423,7 +424,9 @@ export class GameEngineController {
   }
 
   private pushHudNow(): void {
-    useAppStore.getState().setHud(this.sim.getHudSnapshot(this.measuredFps));
+    const snap = this.sim.getHudSnapshot(this.measuredFps);
+    useAppStore.getState().setHud(snap);
+    soundEngine.setActiveEchoCount(snap.activeAfterimages);
   }
 
   private loop = (now: number): void => {
@@ -463,7 +466,8 @@ export class GameEngineController {
       }
     }
 
-    // Consume camera look & zoom deltas
+    // Poll native Gamepad (if connected) & consume camera look / zoom deltas
+    this.input.pollGamepad(dt);
     const look = this.input.consumeLookDelta();
     if (look.dx !== 0 || look.dy !== 0) {
       const sens = isTouchDevice() ? settings.touchSensitivity : settings.cameraSensitivity;
@@ -489,6 +493,7 @@ export class GameEngineController {
       this.drainAV();
 
       if (completedNow) {
+        this.input.vibrateGamepad(0.45, 220);
         this.input.exitPointerLock();
         this.input.clearMovement();
         this.triggerAuraBeat('complete');
@@ -547,6 +552,7 @@ export class GameEngineController {
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.storeUnsub?.();
+    soundEngine.setActiveEchoCount(0);
     this.input.exitPointerLock();
     this.input.detach();
     this.renderer.dispose();

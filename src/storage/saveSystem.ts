@@ -34,6 +34,7 @@ export function createDefaultSettings(): SettingsData {
     graphicsPreset: 'high',
     resolutionScale: 1.0,
     shadows: true,
+    postProcessing: false,
     particleDensity: 0.85,
     fpsLimit: 0,
     masterVolume: 0.72,
@@ -68,6 +69,7 @@ export function applyGraphicsPreset(
         graphicsPreset: 'low',
         resolutionScale: 0.75,
         shadows: false,
+        postProcessing: false,
         particleDensity: 0.25,
       };
     case 'medium':
@@ -76,6 +78,7 @@ export function applyGraphicsPreset(
         graphicsPreset: 'medium',
         resolutionScale: 0.9,
         shadows: true,
+        postProcessing: false,
         particleDensity: 0.55,
       };
     case 'high':
@@ -84,6 +87,7 @@ export function applyGraphicsPreset(
         graphicsPreset: 'high',
         resolutionScale: 1.0,
         shadows: true,
+        postProcessing: false,
         particleDensity: 0.85,
       };
     case 'ultra':
@@ -92,6 +96,7 @@ export function applyGraphicsPreset(
         graphicsPreset: 'ultra',
         resolutionScale: 1.25,
         shadows: true,
+        postProcessing: true,
         particleDensity: 1.0,
       };
   }
@@ -245,6 +250,7 @@ export function sanitizeSettingsData(raw: unknown): SettingsData {
   return {
     ...def,
     ...o,
+    postProcessing: Boolean(o.postProcessing ?? def.postProcessing),
     resolutionScale: clamp(Number(o.resolutionScale ?? def.resolutionScale) || 1, 0.5, 1.5),
     particleDensity: clamp(Number(o.particleDensity ?? def.particleDensity), 0, 1),
     masterVolume: clamp(Number(o.masterVolume ?? def.masterVolume), 0, 1),
@@ -539,6 +545,62 @@ export class LocalLeaderboardAdapter implements LeaderboardAdapter {
     const updated = [entry, ...cur.leaderboard].slice(0, 120);
     this.onSave({ ...cur, leaderboard: updated, updatedAt: Date.now() });
   }
+}
+
+/**
+ * Optional verified remote HTTP LeaderboardAdapter (mirrors local fallback when offline).
+ * Never enabled automatically unless an endpoint URL is explicitly configured via VITE_LEADERBOARD_API_URL.
+ */
+export class HttpLeaderboardAdapter implements LeaderboardAdapter {
+  public readonly isLocal = false;
+  private readonly endpoint: string;
+  private readonly fallback: LocalLeaderboardAdapter;
+
+  constructor(endpoint: string, fallback: LocalLeaderboardAdapter) {
+    this.endpoint = endpoint.replace(/\/+$/, '');
+    this.fallback = fallback;
+  }
+
+  async getEntries(levelId?: string): Promise<LocalLeaderboardEntry[]> {
+    try {
+      const q = levelId ? `?levelId=${encodeURIComponent(levelId)}` : '';
+      const res = await fetch(`${this.endpoint}/entries${q}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data: unknown = await res.json();
+      if (!Array.isArray(data)) throw new Error('Invalid leaderboard payload');
+      return (data as LocalLeaderboardEntry[]).slice(0, 120);
+    } catch {
+      return this.fallback.getEntries(levelId);
+    }
+  }
+
+  async submitEntry(entry: LocalLeaderboardEntry): Promise<void> {
+    await this.fallback.submitEntry(entry);
+    try {
+      await fetch(`${this.endpoint}/entries`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(entry),
+      });
+    } catch {
+      // Offline or endpoint unreachable: local entry already persisted
+    }
+  }
+}
+
+export function createLeaderboardAdapter(
+  getSave: () => SaveData,
+  onSave: (next: SaveData) => void,
+  remoteUrl?: string
+): LeaderboardAdapter {
+  const local = new LocalLeaderboardAdapter(getSave, onSave);
+  const url = remoteUrl?.trim();
+  if (url && /^https?:\/\//i.test(url)) {
+    return new HttpLeaderboardAdapter(url, local);
+  }
+  return local;
 }
 
 function safeLocalStorage(): Storage | undefined {

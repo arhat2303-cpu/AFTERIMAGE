@@ -108,7 +108,7 @@ export function MainMenuScreen() {
               data-testid="btn-campaign"
             >
               <Map size={17} />
-              Play Campaign ({completedCount}/10)
+              Play Campaign ({completedCount}/{CAMPAIGN_LEVELS.length})
             </button>
           </div>
 

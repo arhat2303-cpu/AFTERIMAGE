@@ -17,6 +17,8 @@ export class SoundEngine {
   private sfxGain: GainNode | null = null;
 
   private ambienceNodes: Array<{ osc: OscillatorNode; gain: GainNode }> = [];
+  private stemFilter: BiquadFilterNode | null = null;
+  private activeEchoCount = 0;
   private musicTimer: number | null = null;
   private musicStep = 0;
   private currentWorld: WorldThemeId = 'vault';
@@ -81,6 +83,39 @@ export class SoundEngine {
     }
   }
 
+  /**
+   * Dynamically swells upper harmonic pad stems & lowpass brightness as more
+   * Afterimages cooperate inside the chamber (0..6+ active echoes).
+   */
+  public setActiveEchoCount(count: number): void {
+    const clamped = Math.max(0, Math.min(12, Math.round(count)));
+    if (clamped === this.activeEchoCount) return;
+    this.activeEchoCount = clamped;
+    this.applyHarmonicStemLevels();
+  }
+
+  private applyHarmonicStemLevels(): void {
+    if (!this.ctx || this.ambienceNodes.length === 0) return;
+    const now = this.ctx.currentTime;
+    const baseCutoff =
+      this.currentWorld === 'void' || this.currentWorld === 'foundry'
+        ? 380
+        : this.currentWorld === 'sky' || this.currentWorld === 'mirror'
+          ? 680
+          : 520;
+    const boost = Math.min(1, this.activeEchoCount / 5);
+    this.stemFilter?.frequency.setTargetAtTime(baseCutoff + boost * 520, now, 0.45);
+
+    this.ambienceNodes.forEach((node, idx) => {
+      let target = idx === 0 ? 0.14 : 0.06;
+      if (idx === 2) target = 0.05 + (this.activeEchoCount >= 1 ? 0.045 : 0);
+      if (idx === 3) target = 0.03 + (this.activeEchoCount >= 2 ? 0.05 : 0);
+      if (idx === 4) target = this.activeEchoCount >= 3 ? 0.042 : 0.0001;
+      if (idx === 5) target = this.activeEchoCount >= 5 ? 0.036 : 0.0001;
+      node.gain.gain.setTargetAtTime(target, now, 0.65);
+    });
+  }
+
   private stopAmbience(): void {
     const now = this.ctx?.currentTime ?? 0;
     for (const node of this.ambienceNodes) {
@@ -105,26 +140,36 @@ export class SoundEngine {
     const theme = WORLD_THEMES[worldId];
     const now = this.ctx.currentTime;
 
-    // Warm lowpass-filtered pad drone unique to each world
+    // Warm lowpass-filtered pad drone unique to each world + dynamic echo harmonic stems
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(worldId === 'void' ? 360 : worldId === 'sky' ? 680 : 520, now);
+    filter.frequency.setValueAtTime(
+      worldId === 'void' || worldId === 'foundry'
+        ? 380
+        : worldId === 'sky' || worldId === 'mirror'
+          ? 680
+          : 520,
+      now
+    );
     filter.connect(this.musicGain);
+    this.stemFilter = filter;
 
-    theme.ambienceFreqs.forEach((freq, idx) => {
+    const root = theme.ambienceFreqs[0] ?? 110;
+    const stemFreqs = [...theme.ambienceFreqs, root * 4.5, root * 6.0]; // 9th & high 5th echo stems
+    stemFreqs.forEach((freq, idx) => {
       if (!this.ctx) return;
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
       osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
       osc.frequency.setValueAtTime(freq, now);
-      osc.detune.setValueAtTime((idx - 1.5) * 4.5, now);
+      osc.detune.setValueAtTime((idx - 2) * 4.0, now);
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.setTargetAtTime(idx === 0 ? 0.14 : 0.06, now, 0.8);
       osc.connect(g);
       g.connect(filter);
       osc.start(now);
       this.ambienceNodes.push({ osc, gain: g });
     });
+    this.applyHarmonicStemLevels();
 
     // Minimalist ambient glass-harp arpeggio
     const pattern = [0, 2, 4, 3, 5, 2, 1, 4];

@@ -6,7 +6,7 @@ export interface Vec3 {
   z: number;
 }
 
-export type WorldThemeId = 'vault' | 'sky' | 'factory' | 'city' | 'void';
+export type WorldThemeId = 'vault' | 'sky' | 'factory' | 'city' | 'void' | 'mirror' | 'foundry';
 
 export type GameMode =
   | 'campaign'
@@ -376,6 +376,7 @@ export interface LevelDefinition {
   terminals: TerminalDef[];
   wires: WireLinkDef[];
   auraBeats?: AuraBeat[];
+  initialTimelines?: TimelineRecording[];
   isCustom?: boolean;
   isDaily?: boolean;
   isSandbox?: boolean;
@@ -617,6 +618,7 @@ export interface SettingsData {
   graphicsPreset: GraphicsPreset;
   resolutionScale: number; // 0.5 .. 1.5
   shadows: boolean;
+  postProcessing: boolean;
   particleDensity: number; // 0 .. 1
   fpsLimit: 0 | 30 | 60 | 120;
   masterVolume: number; // 0 .. 1

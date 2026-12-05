@@ -31,30 +31,34 @@ Inside the abandoned **CHRONOS Institute** temporal research facility, every cha
   - Ruler scrubbing with **isolated preview simulation** (`WorldSimulation.createIsolatedPreview`) that never mutates live loop state.
   - Drag or nudge start delay (shifts movement and interaction events together; pre-delay ghosts wait in non-activating `standby`).
   - Inline rename, recolour, enable/disable, solo, delete, replace recording slot, hold/vanish toggle, restore original timing, **40-step Undo/Redo**, and **A / B / C timeline groups**.
-- **5 Architectural Worlds & 10 Handcrafted, Verified Campaign Levels**
+- **7 Architectural Worlds & 20 Handcrafted, Verified Campaign Levels**
   1. *World 01 — The Impossible Vault*: **First Echo**, **Double Take**, **Perfect Timing**
   2. *World 02 — Sky Factory*: **The Courier**, **Sky Bridge**
   3. *World 03 — Assembly Error*: **Assembly Line**, **Synchronization**
   4. *World 04 — One Minute Civilization*: **Power Grid**, **The City Within**
   5. *World 05 — The Final Loop*: **The Final Loop**
+  6. *World 06 — The Mirror Spire*: **Parity Shift**, **Vertical Echo**, **Resonance Lock**, **Inverted Vault**, **Prism Crossing**
+  7. *World 07 — The Chrono Foundry*: **Twin Refiners**, **Split Relay**, **Skyline Expansion**, **Harmonic Cascade**, **Second Sixty-One**
 - **20+ Puzzle & Automation Mechanics**
-  - Pressure plates, toggle / hold / timed switches, sliding & multi-lock doors, moving platforms, elevators, rotating cross-bridges, weighted crates, energy cubes, animated conveyor belts, light bridges, quantum teleporters, energy receivers, energy barriers, logic gates (`SIGNAL`, `AND`, `OR`, `NOT`, `XOR`, `SEQUENTIAL`, `SIMULTANEOUS`, `TIMED_HOLD` with cycle guard), resource generators, processor machines, construction sockets (with rising city monuments), exit portals, and holographic AURA lore terminals.
+  - Pressure plates, toggle / hold / timed switches, sliding & multi-lock doors, moving platforms, elevators, rotating cross-bridges, weighted crates, energy cubes, animated conveyor belts, light bridges, quantum teleporters, energy receivers, energy barriers, logic gates (`SIGNAL`, `AND`, `OR`, `NOT`, `XOR`, `SEQUENTIAL`, `SIMULTANEOUS`, `TIMED_HOLD` with cycle guard), resource generators, processor machines, construction sockets (with rising city monuments), exit portals, and 12 holographic AURA lore terminals.
 - **Additional Playable Modes**
-  - **Daily Loop**: deterministic puzzle generated from the current UTC date seed.
+  - **Daily Loop**: deterministic puzzle generated from the current UTC date seed across **10 validated templates** and all **7 worlds**.
   - **Sandbox Courtyard**: open testing playground with every mechanic.
   - **Infinite Factory**: escalating multi-Afterimage refinement & delivery quota challenge.
-  - **Paradox Mode**: 3 curated trials centered on ownership handoffs, inverted gates, and timeline shifting.
+  - **Paradox Mode**: **10 curated trials** (3 classic + **7 pre-seeded broken-timeline puzzles** solved via Timeline Editor delay/mute/vanish edits).
   - **Speedrun Mode**: millisecond stopwatch overlay per level.
-  - **Cinematic Replay Theatre**: plays real saved completion replays (plus the 5-echo Chronos Grand Atrium showcase) with `Orbit`, `Isometric`, `Third-Person`, and `Free Cam` modes, `0.25x–2x` speed, scrubbing, and per-echo visibility toggles.
-  - **3D Grid Level Creator**: interactive Three.js placement & snapping grid (`0.5m / 1m / 2m`), move/rotate/scale/duplicate/delete, visual signal wiring, Undo/Redo, Test Level, IndexedDB save/load, JSON export, and **strict schema-validated JSON import** (zero code execution).
-- **Articulated 3D Character, Shaders & Audio**
-  - Custom articulated humanoid robot rig with procedural animation, Fresnel/scan-line holographic GLSL shaders, pooled particles, spherical temporal reset wave, and live animated 3D main menu.
+  - **Cinematic Replay Theatre**: plays real saved completion replays (plus the 5-echo Chronos Grand Atrium showcase) with `Orbit`, `Isometric`, `Third-Person`, and `Free Cam` modes, `0.25x–2x` speed, scrubbing, per-echo visibility toggles, and client-side **WebM video export** (`MediaRecorder`).
+  - **3D Grid Level Creator**: 26 interactive tools (`0.5m / 1m / 2m` snapping), moving platforms with start/end controls, rotating bridges, teleporter pairs, cube/raw dispensers, refiners, monument sockets, in-editor **Logic Gate nodes** (`NOT`, `XOR`, `SEQUENTIAL`, `SIMULTANEOUS`, `TIMED_HOLD`), `AND`/`OR` visual signal wiring, Undo/Redo, Test Level, IndexedDB save/load, JSON export/import, and **compact shareable `#level=...` URL codes** (deflate-raw base64url, strictly schema-validated with zero code execution).
+- **Articulated 3D Character, Shaders, Post-Processing & Audio**
+  - Custom articulated humanoid robot rig with procedural animation, Fresnel/scan-line holographic GLSL shaders, pooled particles, spherical temporal reset wave, instanced background architecture (`InstancedMesh`) for Worlds 06–07, optional **subtle Bloom post-processing** (`EffectComposer` / `UnrealBloomPass`, auto-disabled with Reduced Flashing), and live animated 3D main menu.
   - **12 original cosmetic skins** + palettes, trails, reset waves, materialization effects, badges, and titles with interactive 360° 3D turntable preview—bought strictly with gameplay-earned **GlitchCoins**.
-  - **32 tracked achievements** (with duplicate-reward prevention), **8 player ranks** (`First Echo` → `Infinite Entity`), **local rankings** (explicitly labelled local, zero fabricated players), and procedural **Web Audio API** world soundscapes & SFX.
-- **Desktop & Mobile Controls + Accessibility**
+  - **32 tracked achievements** (with duplicate-reward prevention), **8 player ranks** (`First Echo` → `Infinite Entity`), **local rankings** (explicitly labelled local, zero fabricated players, plus optional `HttpLeaderboardAdapter` / `createLeaderboardAdapter()`), and procedural **Web Audio API** world soundscapes with **dynamic echo harmonic stems** & SFX.
+- **Desktop, Gamepad & Mobile Controls + Offline PWA**
   - Desktop: `WASD`/Arrows, mouse drag or pointer-lock camera, scroll zoom, `Space` jump, `Shift` sprint, `E` interact, `F` grab/release, `Q` timeline editor, `R` finish & reset, `T` discard & retry, `Tab` objectives & hints, `Esc` pause, `M` mute, full key rebinding.
+  - Gamepad: native `navigator.getGamepads()` polling with stick deadzone normalization, standard dual-stick mapping, and subtle dual-rumble haptic feedback.
   - Mobile/Tablet: multi-touch virtual joystick, right-side camera drag, Sprint/Grab/Use/Jump buttons, configurable opacity/size/sensitivity, safe-area insets, portrait recommendation banner.
-  - Accessibility: reduced motion, reduced flashing, instant loop reset, colour-independent Afterimage symbols, AURA dialogue subtitles, FPS counter, graphics presets, resolution scale, shadows, particle density, FPS cap, versioned save backup export/import.
+  - Offline PWA: `manifest.webmanifest` + production caching service worker (`public/sw.js`).
+  - Accessibility: reduced motion, reduced flashing, instant loop reset, colour-independent Afterimage symbols, AURA dialogue subtitles, FPS counter, graphics presets, resolution scale, shadows, optional bloom, particle density, FPS cap, versioned save backup export/import.
 
 ---
 
@@ -73,7 +77,7 @@ npm run dev          # Starts Vite dev server at http://0.0.0.0:5173
 | --- | --- |
 | `npm run dev` | Run Vite dev server (`0.0.0.0:5173`) |
 | `npm run typecheck` | Strict TypeScript checks across `tsconfig.app.json` and `tsconfig.node.json` |
-| `npm test` | Run Vitest unit & 60 Hz headless simulation test suite (including 10-level solver) |
+| `npm test` | Run Vitest unit & 60 Hz headless simulation test suite (including 20-level & Paradox solvers) |
 | `npm run test:watch` | Run Vitest in watch mode |
 | `npm run build` | Type-check (`tsc -b`) and build optimized production bundle to `dist/` |
 | `npm run preview` | Preview production bundle at `0.0.0.0:4173` |
@@ -107,8 +111,8 @@ src/
     camera/                     # 3rd-person wall-avoiding & Replay Theatre cameras
     core/                       # constants, types, FixedTimestepClock, WorldSimulation, GameEngineController
     effects/                    # Pooled particle system & temporal reset wave dome
-    input/                      # Unified desktop + multi-touch InputManager
-    levels/                     # Strict JSON schema validator, 10 campaign levels, special modes
+    input/                      # Unified desktop + Gamepad API + multi-touch InputManager
+    levels/                     # Strict JSON schema validator, 20 campaign levels, 10 Daily templates, 10 Paradox trials, shareCode.ts
     physics/                    # Deterministic 3D capsule/OBB & cube collision solver
     playback/                   # Interpolated kinematic pose & exact-tick event sampler
     puzzles/                    # 8-operator logic gate evaluator with cycle protection

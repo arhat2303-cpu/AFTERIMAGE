@@ -59,7 +59,7 @@ import {
 } from '@/game/physics/collision';
 import { collectEventsForTick, sampleTimelinePose } from '@/game/playback/playback';
 import { evaluateCondition, stepLogicGates } from '@/game/puzzles/logicEvaluator';
-import { TimelineRecorder } from '@/game/recording/recorder';
+import { TimelineRecorder, cloneRecording } from '@/game/recording/recorder';
 import { TimelineManager } from '@/game/timeline/timelineManager';
 import { clamp, cloneVec3, dist3, distXZ, lerpAngle } from '@/utils/math';
 
@@ -150,7 +150,11 @@ export class WorldSimulation {
     this.paletteColors = options.paletteColors ?? AFTERIMAGE_COLORS.map((c) => c.hex);
     this.replayOnly = Boolean(options.replayOnly);
 
-    this.timelineManager = new TimelineManager(this.maxTicks, options.initialTimelines ?? []);
+    const seeded = options.initialTimelines ?? level.initialTimelines ?? [];
+    this.timelineManager = new TimelineManager(
+      this.maxTicks,
+      seeded.map((t) => cloneRecording(t))
+    );
     this.recorder = new TimelineRecorder(this.maxTicks);
     this.player = this.createInitialPlayerState();
 
@@ -439,7 +443,8 @@ export class WorldSimulation {
    * Resets the entire level including clearing all recorded timelines.
    */
   restartLevelCompletely(): void {
-    this.timelineManager.load([]);
+    const seeded = (this.level.initialTimelines ?? []).map((t) => cloneRecording(t));
+    this.timelineManager.load(seeded);
     this.loopNumber = 1;
     this.speedrunElapsedMs = 0;
     this.replacingTimelineId = null;

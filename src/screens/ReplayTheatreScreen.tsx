@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Camera,
+  Circle,
   Eye,
   EyeOff,
   Film,
   Pause,
   Play,
   RotateCcw,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { CameraController, type ReplayCameraMode } from '@/game/camera/cameraController';
@@ -47,6 +49,7 @@ export function ReplayTheatreScreen() {
   const openReplay = useAppStore((s) => s.openReplay);
   const deleteReplay = useAppStore((s) => s.deleteReplay);
   const setScreen = useAppStore((s) => s.setScreen);
+  const pushToast = useAppStore((s) => s.pushToast);
 
   const replay: SavedReplay = activeReplay ?? {
     id: 'demo_chronos_atrium',
@@ -70,6 +73,9 @@ export function ReplayTheatreScreen() {
   const [followIdx, setFollowIdx] = useState(0);
   const [hiddenIds, setHiddenIds] = useState<Record<string, boolean>>({});
   const [listOpen, setListOpen] = useState(false);
+  const [recordingWebm, setRecordingWebm] = useState(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
 
   const simRef = useRef<WorldSimulation | null>(null);
   const rendererRef = useRef<SceneRenderer | null>(null);
@@ -172,6 +178,13 @@ export function ReplayTheatreScreen() {
     }
 
     return () => {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
       if (rafId) cancelAnimationFrame(rafId);
       input?.detach();
       renderer?.dispose();
@@ -187,6 +200,71 @@ export function ReplayTheatreScreen() {
     simRef.current = preview;
     rendererRef.current?.syncFromSimulation(preview, 0, true);
     setCurrentTick(tick);
+  };
+
+  const toggleWebmRecording = () => {
+    if (recordingWebm && recorderRef.current) {
+      recorderRef.current.stop();
+      setRecordingWebm(false);
+      return;
+    }
+    const canvas = rendererRef.current?.renderer.domElement;
+    if (
+      !canvas ||
+      typeof canvas.captureStream !== 'function' ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      pushToast({
+        kind: 'warning',
+        title: 'WebM export unavailable',
+        subtitle: 'Your browser does not support canvas MediaRecorder capture.',
+      });
+      return;
+    }
+
+    const mimeCandidates = [
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm',
+    ];
+    const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m));
+    if (!mimeType) {
+      pushToast({
+        kind: 'warning',
+        title: 'WebM codec unsupported',
+        subtitle: 'No WebM MediaRecorder codec available in this browser.',
+      });
+      return;
+    }
+
+    try {
+      const stream = canvas.captureStream(30);
+      const mr = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_500_000 });
+      chunksRef.current = [];
+      mr.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      mr.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (chunksRef.current.length === 0) return;
+        const blob = new Blob(chunksRef.current, { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `afterimage-${replay.levelName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.webm`;
+        a.click();
+        URL.revokeObjectURL(url);
+        chunksRef.current = [];
+        pushToast({ kind: 'info', title: 'Exported WebM replay video!' });
+      };
+      mr.start(250);
+      recorderRef.current = mr;
+      setRecordingWebm(true);
+      setPlaying(true);
+      pushToast({ kind: 'info', title: 'Recording WebM replay…', subtitle: 'Click Stop & Save when finished.' });
+    } catch {
+      pushToast({ kind: 'warning', title: 'Could not start WebM capture.' });
+    }
   };
 
   const toggleTimelineVis = (id: string) => {
@@ -246,6 +324,15 @@ export function ReplayTheatreScreen() {
               Target T{(followIdx % replay.timelines.length) + 1}
             </button>
           )}
+          <button
+            className={`btn btn-xs ${recordingWebm ? 'btn-danger' : 'btn-secondary'}`}
+            onClick={toggleWebmRecording}
+            title="Capture live canvas playback to a local .webm video"
+            data-testid="btn-export-webm"
+          >
+            {recordingWebm ? <Square size={12} fill="currentColor" /> : <Circle size={12} color="#F43F5E" fill="#F43F5E" />}
+            {recordingWebm ? 'Stop & Save' : 'Export WebM'}
+          </button>
           <button
             className="btn btn-secondary btn-xs"
             onClick={() => setListOpen(!listOpen)}

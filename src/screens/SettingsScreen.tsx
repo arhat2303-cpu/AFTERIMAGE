@@ -172,6 +172,14 @@ export function SettingsScreen() {
               <Toggle value={settings.shadows} onChange={(v) => updateSettings({ shadows: v })} />
             </div>
             <div className="setting-row">
+              <span>Subtle Bloom Post-Processing (Off when Reduced Flashing is on)</span>
+              <Toggle
+                value={settings.postProcessing}
+                onChange={(v) => updateSettings({ postProcessing: v })}
+                testId="toggle-post-processing"
+              />
+            </div>
+            <div className="setting-row">
               <span>Particle Density ({Math.round(settings.particleDensity * 100)}%)</span>
               <input
                 type="range"
@@ -416,6 +424,9 @@ export function SettingsScreen() {
                 </div>
               ))}
             </div>
+            <p style={{ margin: '12px 0 0', fontSize: '0.76rem', color: 'var(--text-dim)' }}>
+              Gamepad supported automatically: Left Stick Move · Right Stick Look · A Jump · X Interact · B Grab · Y Reset &amp; Record · LB Sprint · RB Discard · View/Back Timeline · Menu/Start Pause · D-Pad Zoom.
+            </p>
           </section>
 
           {/* Save Data & Story */}

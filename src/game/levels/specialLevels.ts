@@ -2,24 +2,42 @@ import { AFTERIMAGE_COLORS } from '@/game/core/constants';
 import type { LevelDefinition, RecordedFrame, TimelineRecording, WorldThemeId } from '@/game/core/types';
 import { WORLD_THEMES } from '@/data/worlds';
 import { createSeededRng, getUtcDateKey, hashString } from '@/utils/math';
+import { buildExtendedDailyTemplate } from './dailyTemplates';
+import { EXPANSION_PARADOX_LEVELS } from './paradoxExpansion';
 import { baseLevel } from './schema';
+
+export const DAILY_TEMPLATE_COUNT = 10;
 
 /**
  * Generates a deterministic, mathematically guaranteed solvable Daily Loop puzzle
- * seeded solely by the UTC date string (`YYYY-MM-DD`).
+ * seeded solely by the UTC date string (`YYYY-MM-DD`) across 10 distinct templates.
  */
 export function generateDailyLoopLevel(dateKey: string = getUtcDateKey()): LevelDefinition {
   const seed = hashString(`AFTERIMAGE_DAILY_V1_${dateKey}`);
   const rng = createSeededRng(seed);
 
-  const themes: WorldThemeId[] = ['vault', 'sky', 'factory', 'city', 'void'];
+  const themes: WorldThemeId[] = ['vault', 'sky', 'factory', 'city', 'void', 'mirror', 'foundry'];
   const worldId = themes[Math.floor(rng() * themes.length)];
   const world = WORLD_THEMES[worldId];
-  const template = Math.floor(rng() * 3); // 3 validated templates
+  const template = Math.floor(rng() * DAILY_TEMPLATE_COUNT); // 10 validated templates
 
-  const mirror = rng() > 0.5 ? 1 : -1;
+  const mirror: 1 | -1 = rng() > 0.5 ? 1 : -1;
   const plateOffset = 5.5 + Math.round(rng() * 30) / 10; // 5.5..8.5
   const timedDur = 20 + Math.floor(rng() * 10); // 20..29s
+
+  if (template >= 3) {
+    return buildExtendedDailyTemplate(template, {
+      dateKey,
+      seed,
+      seedLabel: (seed % 99999).toString().padStart(5, '0'),
+      worldId,
+      world,
+      mirror,
+      plateOffset,
+      timedDur,
+      rng,
+    });
+  }
 
   if (template === 0) {
     // Template A: Dual Pressure Plates + Weighted Crate + Optional Timed Switch
@@ -476,6 +494,9 @@ export const PARADOX_LEVELS: LevelDefinition[] = [
       { fromId: 'px3_d', toId: 'px3_exit', color: '#34D399' },
     ],
   }),
+
+  // 7 Pre-Seeded Broken-Timeline Paradox Trials (Paradox IV–X)
+  ...EXPANSION_PARADOX_LEVELS,
 ];
 
 // =========================================================================

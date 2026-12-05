@@ -3,7 +3,9 @@ import * as THREE from 'three';
 import {
   ArrowLeft,
   Copy,
+  Cpu,
   Download,
+  Link2,
   Play,
   Redo2,
   RotateCw,
@@ -11,11 +13,17 @@ import {
   Trash2,
   Undo2,
   Upload,
+  X,
 } from 'lucide-react';
 import { WORLD_ORDER, WORLD_THEMES } from '@/data/worlds';
 import { WorldSimulation } from '@/game/core/simulation';
 import type { ConditionDef, LevelDefinition, WorldThemeId } from '@/game/core/types';
 import { baseLevel, parseAndValidateLevelJson } from '@/game/levels/schema';
+import {
+  buildShareableLevelUrl,
+  decodeLevelShareCode,
+  encodeLevelShareCode,
+} from '@/game/levels/shareCode';
 import { SceneRenderer } from '@/game/rendering/sceneRenderer';
 import { useAppStore } from '@/state/useAppStore';
 import { makeId } from '@/utils/math';
@@ -33,9 +41,17 @@ type ToolKind =
   | 'bridge'
   | 'barrier'
   | 'elevator'
+  | 'moving_platform'
+  | 'rotating_platform'
   | 'conveyor'
+  | 'teleporter_pair'
+  | 'generator_cube'
+  | 'generator_raw'
+  | 'processor'
+  | 'socket'
   | 'crate'
   | 'energy_cube'
+  | 'raw_material'
   | 'receiver'
   | 'spawn'
   | 'exit';
@@ -50,21 +66,57 @@ const PALETTE: Array<{ kind: ToolKind; label: string; group: string }> = [
   { kind: 'toggle_switch', label: 'Toggle Switch', group: 'Triggers' },
   { kind: 'timed_switch', label: 'Timed Switch (15s)', group: 'Triggers' },
   { kind: 'receiver', label: 'Energy Receiver', group: 'Triggers' },
+  { kind: 'socket', label: 'Monument Socket', group: 'Triggers' },
   { kind: 'door', label: 'Sliding Door', group: 'Mechanisms' },
   { kind: 'bridge', label: 'Light Bridge', group: 'Mechanisms' },
   { kind: 'barrier', label: 'Energy Barrier', group: 'Mechanisms' },
   { kind: 'elevator', label: 'Elevator', group: 'Mechanisms' },
+  { kind: 'moving_platform', label: 'Moving Platform', group: 'Mechanisms' },
+  { kind: 'rotating_platform', label: 'Rotating Bridge', group: 'Mechanisms' },
   { kind: 'conveyor', label: 'Conveyor Belt', group: 'Mechanisms' },
+  { kind: 'teleporter_pair', label: 'Teleporter Pair (A↔B)', group: 'Mechanisms' },
+  { kind: 'generator_cube', label: 'Dispenser (Cube)', group: 'Automation' },
+  { kind: 'generator_raw', label: 'Dispenser (Raw)', group: 'Automation' },
+  { kind: 'processor', label: 'Core Refiner', group: 'Automation' },
   { kind: 'crate', label: 'Weighted Crate', group: 'Objects' },
   { kind: 'energy_cube', label: 'Energy Cube', group: 'Objects' },
+  { kind: 'raw_material', label: 'Raw Module', group: 'Objects' },
   { kind: 'spawn', label: 'Move Spawn', group: 'Markers' },
   { kind: 'exit', label: 'Move Exit Portal', group: 'Markers' },
 ];
 
 type SelectedRef =
-  | { collection: 'blocks' | 'plates' | 'switches' | 'doors' | 'bridges' | 'barriers' | 'elevators' | 'conveyors' | 'items' | 'receivers'; id: string }
+  | {
+      collection:
+        | 'blocks'
+        | 'plates'
+        | 'switches'
+        | 'doors'
+        | 'bridges'
+        | 'barriers'
+        | 'elevators'
+        | 'movingPlatforms'
+        | 'rotatingPlatforms'
+        | 'conveyors'
+        | 'teleporters'
+        | 'generators'
+        | 'processors'
+        | 'sockets'
+        | 'items'
+        | 'receivers'
+        | 'logicGates';
+      id: string;
+    }
   | { collection: 'exit'; id: string }
   | null;
+
+const GATE_OPS: Array<{ op: ConditionDef['op']; label: string }> = [
+  { op: 'NOT', label: 'NOT' },
+  { op: 'XOR', label: 'XOR' },
+  { op: 'SEQUENTIAL', label: 'SEQ' },
+  { op: 'SIMULTANEOUS', label: 'SYNC' },
+  { op: 'TIMED_HOLD', label: 'HOLD' },
+];
 
 function createStarterCustomLevel(): LevelDefinition {
   return baseLevel({
@@ -119,6 +171,9 @@ export function LevelCreatorScreen() {
   const [gridSnap, setGridSnap] = useState<number>(1);
   const [selected, setSelected] = useState<SelectedRef>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareCode, setShareCode] = useState('');
+  const [pasteCode, setPasteCode] = useState('');
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<SceneRenderer | null>(null);
@@ -294,7 +349,13 @@ export function LevelCreatorScreen() {
       cur.bridges.forEach((b) => check('bridges', b.id, b.position.x, b.position.z));
       cur.barriers.forEach((b) => check('barriers', b.id, b.position.x, b.position.z));
       cur.elevators.forEach((e) => check('elevators', e.id, e.position.x, e.position.z));
+      cur.movingPlatforms.forEach((m) => check('movingPlatforms', m.id, m.start.x, m.start.z));
+      cur.rotatingPlatforms.forEach((r) => check('rotatingPlatforms', r.id, r.position.x, r.position.z));
       cur.conveyors.forEach((c) => check('conveyors', c.id, c.position.x, c.position.z));
+      cur.teleporters.forEach((tp) => check('teleporters', tp.id, tp.position.x, tp.position.z));
+      cur.generators.forEach((g) => check('generators', g.id, g.position.x, g.position.z));
+      cur.processors.forEach((pr) => check('processors', pr.id, pr.position.x, pr.position.z));
+      cur.sockets.forEach((sk) => check('sockets', sk.id, sk.position.x, sk.position.z));
       cur.receivers.forEach((r) => check('receivers', r.id, r.position.x, r.position.z));
       cur.items.forEach((i) => check('items', i.id, i.position.x, i.position.z));
       cur.blocks.forEach((b) => {
@@ -364,9 +425,92 @@ export function LevelCreatorScreen() {
           l.elevators.push({ id, position: { x, y: -0.2, z }, topY: 2.0, size: { x: 3, y: 0.4, z: 3 }, speed: 2.4, condition: defaultCond, color: '#34D399' });
           setSelected({ collection: 'elevators', id });
           break;
+        case 'moving_platform':
+          l.movingPlatforms.push({
+            id,
+            start: { x, y: -0.22, z },
+            end: { x, y: -0.22, z: z - 6 },
+            size: { x: 3.8, y: 0.44, z: 3.0 },
+            speed: 3.2,
+            pauseSeconds: 1.5,
+            mode: 'pingpong',
+            condition: firstTrig ? defaultCond : undefined,
+            color: '#22D3EE',
+          });
+          setSelected({ collection: 'movingPlatforms', id });
+          break;
+        case 'rotating_platform':
+          l.rotatingPlatforms.push({
+            id,
+            position: { x, y: -0.22, z },
+            size: { x: 9.0, y: 0.44, z: 2.8 },
+            angularSpeed: 0.5,
+            color: '#8B5CF6',
+          });
+          setSelected({ collection: 'rotatingPlatforms', id });
+          break;
         case 'conveyor':
           l.conveyors.push({ id, position: { x, y: -0.05, z }, size: { x: 6, y: 0.25, z: 2.2 }, direction: { x: 1, z: 0 }, speed: 3.0 });
           setSelected({ collection: 'conveyors', id });
+          break;
+        case 'teleporter_pair': {
+          const idB = makeId('tp_b');
+          l.teleporters.push(
+            { id, position: { x, y: 0, z }, targetId: idB, color: '#8B5CF6' },
+            { id: idB, position: { x: Math.min(16, x + 6), y: 0, z }, targetId: id, color: '#8B5CF6' }
+          );
+          setSelected({ collection: 'teleporters', id });
+          break;
+        }
+        case 'generator_cube':
+          l.generators.push({
+            id,
+            position: { x, y: 0, z },
+            spawnOffset: { x: 2.0, y: 0.65, z: 0 },
+            itemKind: 'energy_cube',
+            maxSpawn: 4,
+            cooldownSeconds: 2.0,
+            autoSpawn: false,
+            label: `Cube Gen ${l.generators.length + 1}`,
+          });
+          setSelected({ collection: 'generators', id });
+          break;
+        case 'generator_raw':
+          l.generators.push({
+            id,
+            position: { x, y: 0, z },
+            spawnOffset: { x: 2.0, y: 0.65, z: 0 },
+            itemKind: 'raw_material',
+            maxSpawn: 4,
+            cooldownSeconds: 2.0,
+            autoSpawn: false,
+            label: `Raw Gen ${l.generators.length + 1}`,
+          });
+          setSelected({ collection: 'generators', id });
+          break;
+        case 'processor':
+          l.processors.push({
+            id,
+            position: { x, y: 0, z },
+            inputKind: 'raw_material',
+            outputKind: 'refined_core',
+            outputOffset: { x: 2.2, y: 0.65, z: 0 },
+            processSeconds: 2.4,
+            powerCondition: firstTrig ? defaultCond : undefined,
+            label: `Refiner ${l.processors.length + 1}`,
+          });
+          setSelected({ collection: 'processors', id });
+          break;
+        case 'socket':
+          l.sockets.push({
+            id,
+            position: { x, y: 0, z },
+            accepts: ['energy_cube', 'refined_core'],
+            structureKind: 'solar_spire',
+            label: `Socket ${l.sockets.length + 1}`,
+            color: '#34D399',
+          });
+          setSelected({ collection: 'sockets', id });
           break;
         case 'crate':
           l.items.push({ id, kind: 'crate', position: { x, y: 0.5, z } });
@@ -374,6 +518,10 @@ export function LevelCreatorScreen() {
           break;
         case 'energy_cube':
           l.items.push({ id, kind: 'energy_cube', position: { x, y: 0.5, z } });
+          setSelected({ collection: 'items', id });
+          break;
+        case 'raw_material':
+          l.items.push({ id, kind: 'raw_material', position: { x, y: 0.65, z } });
           setSelected({ collection: 'items', id });
           break;
         case 'spawn':
@@ -388,24 +536,39 @@ export function LevelCreatorScreen() {
     });
   };
 
-  // All available signal source triggers for visual wiring
+  // All available signal source triggers for visual wiring (includes sockets & logic gates)
   const triggers = [
     ...level.plates.map((p) => ({ id: p.id, label: p.label ?? p.id })),
     ...level.switches.map((s) => ({ id: s.id, label: s.label ?? s.id })),
     ...level.receivers.map((r) => ({ id: r.id, label: r.label ?? r.id })),
+    ...level.sockets.map((sk) => ({ id: sk.id, label: sk.label ?? sk.id })),
+    ...level.logicGates
+      .filter((g) => !(selected?.collection === 'logicGates' && selected.id === g.id))
+      .map((g) => ({ id: g.id, label: `Gate: ${g.label ?? g.condition.op}` })),
   ];
 
-  const getSelectedObj = (): { position: { x: number; y: number; z: number }; size?: { x: number; y: number; z: number }; rotationY?: number; condition?: ConditionDef; deactivateCondition?: ConditionDef } | null => {
+  const getSelectedObj = (): {
+    position?: { x: number; y: number; z: number };
+    start?: { x: number; y: number; z: number };
+    end?: { x: number; y: number; z: number };
+    size?: { x: number; y: number; z: number };
+    rotationY?: number;
+    condition?: ConditionDef;
+    deactivateCondition?: ConditionDef;
+    powerCondition?: ConditionDef;
+    label?: string;
+  } | null => {
     if (!selected) return null;
     if (selected.collection === 'exit') return level.exit;
-    const arr = level[selected.collection] as Array<{ id: string; position: { x: number; y: number; z: number } }>;
-    return arr.find((x) => x.id === selected.id) ?? null;
+    const arr = level[selected.collection] as Array<{ id: string }>;
+    return (arr.find((x) => x.id === selected.id) as ReturnType<typeof getSelectedObj>) ?? null;
   };
 
   const selObj = getSelectedObj();
+  const selPos = selObj?.position ?? selObj?.start ?? null;
 
   const nudgeSelected = (dx: number, dy: number, dz: number) => {
-    if (!selected) return;
+    if (!selected || selected.collection === 'logicGates') return;
     commit((l) => {
       if (selected.collection === 'exit') {
         l.exit.position.x += dx;
@@ -413,15 +576,55 @@ export function LevelCreatorScreen() {
         l.exit.position.z += dz;
         return l;
       }
-      const arr = l[selected.collection] as Array<{ id: string; position: { x: number; y: number; z: number } }>;
+      if (selected.collection === 'movingPlatforms') {
+        const mp = l.movingPlatforms.find((o) => o.id === selected.id);
+        if (mp) {
+          mp.start.x += dx;
+          mp.start.y += dy;
+          mp.start.z += dz;
+          mp.end.x += dx;
+          mp.end.y += dy;
+          mp.end.z += dz;
+        }
+        return l;
+      }
+      const arr = l[selected.collection] as Array<{ id: string; position?: { x: number; y: number; z: number } }>;
       const it = arr.find((o) => o.id === selected.id);
-      if (it) {
+      if (it?.position) {
         it.position.x += dx;
         it.position.y += dy;
         it.position.z += dz;
       }
       return l;
     });
+  };
+
+  const nudgeMovingEnd = (dx: number, dy: number, dz: number) => {
+    if (!selected || selected.collection !== 'movingPlatforms') return;
+    commit((l) => {
+      const mp = l.movingPlatforms.find((o) => o.id === selected.id);
+      if (mp) {
+        mp.end.x += dx;
+        mp.end.y += dy;
+        mp.end.z += dz;
+      }
+      return l;
+    });
+  };
+
+  const addLogicGate = (op: ConditionDef['op']) => {
+    const id = makeId('gate');
+    const cond: ConditionDef =
+      op === 'TIMED_HOLD'
+        ? { op, inputs: [], holdSeconds: 1.5 }
+        : op === 'SIMULTANEOUS'
+          ? { op, inputs: [], windowSeconds: 1.5 }
+          : { op, inputs: [] };
+    commit((l) => {
+      l.logicGates.push({ id, condition: cond, label: `${op} ${l.logicGates.length + 1}` });
+      return l;
+    });
+    setSelected({ collection: 'logicGates', id });
   };
 
   const rotateSelected = () => {
@@ -448,14 +651,21 @@ export function LevelCreatorScreen() {
   };
 
   const duplicateSelected = () => {
-    if (!selected || selected.collection === 'exit') return;
+    if (!selected || selected.collection === 'exit' || selected.collection === 'logicGates') return;
     commit((l) => {
-      const arr = l[selected.collection] as Array<{ id: string; position: { x: number; y: number; z: number } }>;
+      const arr = l[selected.collection] as Array<{
+        id: string;
+        position?: { x: number; y: number; z: number };
+        start?: { x: number; y: number; z: number };
+        end?: { x: number; y: number; z: number };
+      }>;
       const it = arr.find((o) => o.id === selected.id);
       if (!it) return l;
       const copy = JSON.parse(JSON.stringify(it)) as typeof it;
       copy.id = makeId(selected.collection);
-      copy.position.x += 2;
+      if (copy.position) copy.position.x += 2;
+      if (copy.start) copy.start.x += 2;
+      if (copy.end) copy.end.x += 2;
       arr.push(copy);
       setSelected({ collection: selected.collection, id: copy.id });
       return l;
@@ -477,12 +687,17 @@ export function LevelCreatorScreen() {
   const toggleWireInput = (triggerId: string) => {
     if (!selected) return;
     commit((l) => {
-      const applyToCond = (cond: ConditionDef, targetId: string): ConditionDef => {
+      const applyToCond = (cond: ConditionDef, targetId: string, preserveOp = false): ConditionDef => {
         const cur = (cond.inputs ?? []).filter((x): x is string => typeof x === 'string');
         const has = cur.includes(triggerId);
         const next = has ? cur.filter((x) => x !== triggerId) : [...cur, triggerId];
-        l.wires = l.wires.filter((w) => !(w.fromId === triggerId && w.toId === targetId));
-        if (!has) l.wires.push({ fromId: triggerId, toId: targetId, color: '#22D3EE' });
+        if (!preserveOp) {
+          l.wires = l.wires.filter((w) => !(w.fromId === triggerId && w.toId === targetId));
+          if (!has) l.wires.push({ fromId: triggerId, toId: targetId, color: '#22D3EE' });
+        }
+        if (preserveOp) {
+          return { ...cond, inputs: cond.op === 'NOT' ? next.slice(-1) : next };
+        }
         return { op: cond.op === 'OR' ? 'OR' : 'AND', inputs: next };
       };
 
@@ -497,12 +712,84 @@ export function LevelCreatorScreen() {
       } else if (selected.collection === 'elevators') {
         const e = l.elevators.find((x) => x.id === selected.id);
         if (e) e.condition = applyToCond(e.condition ?? { op: 'AND', inputs: [] }, e.id);
+      } else if (selected.collection === 'movingPlatforms') {
+        const mp = l.movingPlatforms.find((x) => x.id === selected.id);
+        if (mp) {
+          const next = applyToCond(mp.condition ?? { op: 'AND', inputs: [] }, mp.id);
+          mp.condition = (next.inputs?.length ?? 0) > 0 ? next : undefined;
+        }
+      } else if (selected.collection === 'processors') {
+        const pr = l.processors.find((x) => x.id === selected.id);
+        if (pr) {
+          const next = applyToCond(pr.powerCondition ?? { op: 'AND', inputs: [] }, pr.id);
+          pr.powerCondition = (next.inputs?.length ?? 0) > 0 ? next : undefined;
+        }
       } else if (selected.collection === 'barriers') {
         const b = l.barriers.find((x) => x.id === selected.id);
         if (b) b.deactivateCondition = applyToCond(b.deactivateCondition, b.id);
+      } else if (selected.collection === 'logicGates') {
+        const g = l.logicGates.find((x) => x.id === selected.id);
+        if (g) g.condition = applyToCond(g.condition, g.id, true);
       }
       return l;
     });
+  };
+
+  const toggleAndOrOp = () => {
+    if (!selected || selected.collection === 'logicGates') return;
+    commit((l) => {
+      const flip = (c?: ConditionDef): ConditionDef | undefined =>
+        c ? { ...c, op: c.op === 'OR' ? 'AND' : 'OR' } : undefined;
+      if (selected.collection === 'exit') l.exit.condition = flip(l.exit.condition)!;
+      if (selected.collection === 'doors') {
+        const d = l.doors.find((x) => x.id === selected.id);
+        if (d) d.condition = flip(d.condition)!;
+      }
+      if (selected.collection === 'bridges') {
+        const b = l.bridges.find((x) => x.id === selected.id);
+        if (b) b.condition = flip(b.condition)!;
+      }
+      if (selected.collection === 'elevators') {
+        const e = l.elevators.find((x) => x.id === selected.id);
+        if (e?.condition) e.condition = flip(e.condition);
+      }
+      if (selected.collection === 'movingPlatforms') {
+        const mp = l.movingPlatforms.find((x) => x.id === selected.id);
+        if (mp?.condition) mp.condition = flip(mp.condition);
+      }
+      if (selected.collection === 'processors') {
+        const pr = l.processors.find((x) => x.id === selected.id);
+        if (pr?.powerCondition) pr.powerCondition = flip(pr.powerCondition);
+      }
+      if (selected.collection === 'barriers') {
+        const b = l.barriers.find((x) => x.id === selected.id);
+        if (b) b.deactivateCondition = flip(b.deactivateCondition)!;
+      }
+      return l;
+    });
+  };
+
+  const openShareModal = async () => {
+    try {
+      const code = await encodeLevelShareCode(level);
+      setShareCode(code);
+      setPasteCode('');
+      setShareOpen(true);
+    } catch {
+      pushToast({ kind: 'warning', title: 'Could not encode share code.' });
+    }
+  };
+
+  const importShareCode = async () => {
+    const res = await decodeLevelShareCode(pasteCode);
+    if (!res.valid || !res.level) {
+      setImportError(res.errors.join(' '));
+      return;
+    }
+    setImportError(null);
+    commit(() => res.level!);
+    setShareOpen(false);
+    pushToast({ kind: 'info', title: `Imported shared level "${res.level.name}"` });
   };
 
   const exportJson = () => {
@@ -528,8 +815,24 @@ export function LevelCreatorScreen() {
     pushToast({ kind: 'info', title: `Imported "${res.level.name}"` });
   };
 
+  const supportsWiring =
+    selected?.collection === 'exit' ||
+    selected?.collection === 'doors' ||
+    selected?.collection === 'bridges' ||
+    selected?.collection === 'elevators' ||
+    selected?.collection === 'barriers' ||
+    selected?.collection === 'movingPlatforms' ||
+    selected?.collection === 'processors' ||
+    selected?.collection === 'logicGates';
+
   const activeCond =
-    selected?.collection === 'barriers' ? selObj?.deactivateCondition : selObj?.condition;
+    selected?.collection === 'barriers'
+      ? selObj?.deactivateCondition
+      : selected?.collection === 'processors'
+        ? selObj?.powerCondition ?? { op: 'AND' as const, inputs: [] }
+        : selected?.collection === 'movingPlatforms'
+          ? selObj?.condition ?? { op: 'AND' as const, inputs: [] }
+          : selObj?.condition;
   const activeInputs = (activeCond?.inputs ?? []).filter((x): x is string => typeof x === 'string');
 
   return (
@@ -590,6 +893,13 @@ export function LevelCreatorScreen() {
           <button className="btn btn-secondary btn-xs" onClick={exportJson}>
             <Download size={13} /> Export
           </button>
+          <button
+            className="btn btn-secondary btn-xs"
+            onClick={() => void openShareModal()}
+            data-testid="btn-share-code"
+          >
+            <Link2 size={13} /> Share Code
+          </button>
           <label className="btn btn-secondary btn-xs" style={{ cursor: 'pointer' }}>
             <Upload size={13} /> Import
             <input
@@ -617,7 +927,7 @@ export function LevelCreatorScreen() {
         <div style={{ fontSize: '0.68rem', color: 'var(--text-dim)', marginBottom: 8 }}>
           Left-click grid to place · Right-drag or Shift-drag to orbit · Scroll to zoom
         </div>
-        {['Mode', 'Architecture', 'Triggers', 'Mechanisms', 'Objects', 'Markers'].map((grp) => (
+        {['Mode', 'Architecture', 'Triggers', 'Mechanisms', 'Automation', 'Objects', 'Markers'].map((grp) => (
           <div key={grp} style={{ marginBottom: 12 }}>
             <div style={{ fontSize: '0.66rem', fontWeight: 700, letterSpacing: '0.12em', color: 'var(--cyan)', marginBottom: 5, textTransform: 'uppercase' }}>
               {grp}
@@ -668,18 +978,38 @@ export function LevelCreatorScreen() {
         {selObj && selected ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div className="tag">{selected.collection}</div>
-            <div className="mono" style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>
-              Pos: ({selObj.position.x.toFixed(1)}, {selObj.position.y.toFixed(1)}, {selObj.position.z.toFixed(1)})
-            </div>
+            {selPos && (
+              <>
+                <div className="mono" style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>
+                  Pos: ({selPos.x.toFixed(1)}, {selPos.y.toFixed(1)}, {selPos.z.toFixed(1)})
+                </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
-              <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(-gridSnap, 0, 0)}>-X</button>
-              <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(0, 0, -gridSnap)}>-Z</button>
-              <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(gridSnap, 0, 0)}>+X</button>
-              <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(0, -0.5, 0)}>-Y</button>
-              <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(0, 0, gridSnap)}>+Z</button>
-              <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(0, 0.5, 0)}>+Y</button>
-            </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(-gridSnap, 0, 0)}>-X</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(0, 0, -gridSnap)}>-Z</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(gridSnap, 0, 0)}>+X</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(0, -0.5, 0)}>-Y</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(0, 0, gridSnap)}>+Z</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeSelected(0, 0.5, 0)}>+Y</button>
+                </div>
+              </>
+            )}
+
+            {selected.collection === 'movingPlatforms' && selObj.end && (
+              <div>
+                <div className="mono" style={{ fontSize: '0.68rem', color: 'var(--cyan)', marginBottom: 4 }}>
+                  End: ({selObj.end.x.toFixed(1)}, {selObj.end.y.toFixed(1)}, {selObj.end.z.toFixed(1)})
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeMovingEnd(-gridSnap, 0, 0)}>-eX</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeMovingEnd(0, 0, -gridSnap)}>-eZ</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeMovingEnd(gridSnap, 0, 0)}>+eX</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeMovingEnd(0, -0.5, 0)}>-eY</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeMovingEnd(0, 0, gridSnap)}>+eZ</button>
+                  <button className="btn btn-secondary btn-xs mono" onClick={() => nudgeMovingEnd(0, 0.5, 0)}>+eY</button>
+                </div>
+              </div>
+            )}
 
             {selObj.size && (
               <div>
@@ -697,27 +1027,38 @@ export function LevelCreatorScreen() {
 
             {selected.collection !== 'exit' && (
               <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                <button className="btn btn-secondary btn-xs" onClick={rotateSelected}>
-                  <RotateCw size={12} /> 90°
-                </button>
-                <button className="btn btn-secondary btn-xs" onClick={duplicateSelected}>
-                  <Copy size={12} /> Dup
-                </button>
+                {selected.collection !== 'logicGates' && (
+                  <>
+                    <button className="btn btn-secondary btn-xs" onClick={rotateSelected}>
+                      <RotateCw size={12} /> 90°
+                    </button>
+                    <button className="btn btn-secondary btn-xs" onClick={duplicateSelected}>
+                      <Copy size={12} /> Dup
+                    </button>
+                  </>
+                )}
                 <button className="btn btn-danger btn-xs" onClick={deleteSelected}>
                   <Trash2 size={12} /> Del
                 </button>
               </div>
             )}
 
-            {/* Signal Wiring for doors, bridges, elevators, barriers, exit */}
-            {activeCond && (
+            {/* Signal Wiring for doors, bridges, elevators, moving platforms, processors, barriers, logic gates, exit */}
+            {supportsWiring && activeCond && (
               <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 10 }}>
-                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--cyan)', marginBottom: 6 }}>
-                  Linked Triggers ({activeCond.op})
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--cyan)' }}>
+                    Linked Triggers ({activeCond.op})
+                  </span>
+                  {selected.collection !== 'logicGates' && (
+                    <button className="btn btn-ghost btn-xs mono" onClick={toggleAndOrOp}>
+                      {activeCond.op === 'OR' ? '→ AND' : '→ OR'}
+                    </button>
+                  )}
                 </div>
                 {triggers.length === 0 ? (
                   <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>
-                    Place a pressure plate, switch, or receiver first.
+                    Place a pressure plate, switch, receiver, socket, or logic gate first.
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -745,6 +1086,39 @@ export function LevelCreatorScreen() {
             Select any object with the Select tool or place a new one to adjust position, rotation, scale, and logic links.
           </p>
         )}
+
+        {/* Advanced Logic Gate Nodes */}
+        <div style={{ marginTop: 18, borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 12 }}>
+          <div style={{ fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.12em', color: 'var(--cyan)', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Cpu size={12} /> LOGIC GATES ({level.logicGates.length})
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+            {GATE_OPS.map((g) => (
+              <button
+                key={g.op}
+                className="btn btn-secondary btn-xs mono"
+                onClick={() => addLogicGate(g.op)}
+              >
+                + {g.label}
+              </button>
+            ))}
+          </div>
+          {level.logicGates.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {level.logicGates.map((g) => (
+                <button
+                  key={g.id}
+                  className={`btn btn-xs ${selected?.collection === 'logicGates' && selected.id === g.id ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ justifyContent: 'space-between' }}
+                  onClick={() => setSelected({ collection: 'logicGates', id: g.id })}
+                >
+                  <span>{g.label ?? g.id}</span>
+                  <span className="mono">{g.condition.inputs?.length ?? 0} in</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Load Saved Custom Levels */}
         <div style={{ marginTop: 22, borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 12 }}>
@@ -778,6 +1152,91 @@ export function LevelCreatorScreen() {
           </div>
         </div>
       </aside>
+
+      {/* Compact Share Code Modal (zero backend needed, strictly schema-validated) */}
+      {shareOpen && (
+        <div className="modal-backdrop">
+          <div className="glass-panel modal-card" style={{ maxWidth: 520, width: '92%' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Shareable Level Code</h3>
+              <button className="btn btn-ghost btn-xs" onClick={() => setShareOpen(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            <p style={{ fontSize: '0.78rem', color: 'var(--text-dim)', marginTop: 0 }}>
+              Compressed static-site code — copy the link or raw code to share anywhere without an account. Imported codes are strictly schema-validated.
+            </p>
+            <textarea
+              readOnly
+              value={shareCode}
+              rows={3}
+              className="mono"
+              style={{
+                width: '100%',
+                borderRadius: 8,
+                padding: 8,
+                fontSize: '0.7rem',
+                background: 'rgba(10,16,28,0.85)',
+                color: '#E2E8F0',
+                border: '1px solid rgba(255,255,255,0.12)',
+                resize: 'none',
+              }}
+            />
+            <div style={{ display: 'flex', gap: 8, marginTop: 8, marginBottom: 16 }}>
+              <button
+                className="btn btn-primary btn-xs"
+                onClick={() => {
+                  const url = buildShareableLevelUrl(shareCode);
+                  void navigator.clipboard?.writeText(url);
+                  pushToast({ kind: 'info', title: 'Copied shareable #level link!' });
+                }}
+              >
+                <Link2 size={13} /> Copy Link
+              </button>
+              <button
+                className="btn btn-secondary btn-xs"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(shareCode);
+                  pushToast({ kind: 'info', title: 'Copied compact code!' });
+                }}
+              >
+                <Copy size={13} /> Copy Code
+              </button>
+            </div>
+
+            <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 12 }}>
+              <div style={{ fontSize: '0.75rem', fontWeight: 700, marginBottom: 6 }}>
+                Import from Code or Link
+              </div>
+              <textarea
+                value={pasteCode}
+                onChange={(e) => setPasteCode(e.target.value)}
+                placeholder="Paste AI1_... / AI0_... code or full #level=... link"
+                rows={2}
+                className="mono"
+                style={{
+                  width: '100%',
+                  borderRadius: 8,
+                  padding: 8,
+                  fontSize: '0.72rem',
+                  background: 'rgba(10,16,28,0.85)',
+                  color: '#E2E8F0',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  resize: 'none',
+                }}
+              />
+              <button
+                className="btn btn-primary btn-xs"
+                style={{ marginTop: 8 }}
+                disabled={!pasteCode.trim()}
+                onClick={() => void importShareCode()}
+              >
+                Validate &amp; Load Level
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
