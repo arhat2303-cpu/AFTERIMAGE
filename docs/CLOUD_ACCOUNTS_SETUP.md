@@ -1,41 +1,80 @@
-# GlitchWorks Account & Cloud Sync — Supabase + Netlify Setup Guide
+# GlitchWorks Account & Cloud Sync — Netlify Native Setup Guide
 
-AFTERIMAGE includes a production-ready **GlitchWorks Account & Cross-Device Cloud Sync** system designed to share one universal account and GlitchCoin wallet across AFTERIMAGE and future GlitchWorks titles.
+AFTERIMAGE powers player accounts, cross-device cloud saves, universal GlitchCoins, cosmetic purchases, guest progress migration, and global leaderboards entirely on **Netlify's native platform stack** — with **zero external third-party backends**, **zero manual SQL scripts**, and **zero exposed database credentials**.
 
-## Production Setup (Supabase + Netlify Free Tier)
+## Architecture
 
-1. **Create a Supabase project** for GlitchWorks with Data API enabled, automatic API access for new tables disabled (least-privilege), and automatic Row Level Security enabled.
-2. **Run `supabase/setup.sql`**:
-   - Open **SQL Editor → New query** in Supabase.
-   - Paste the entire contents of `supabase/setup.sql` and click **Run**.
-   - The script is idempotent (safe to re-run) and creates all 8 `gw_*` tables, 33 cosmetic prices, 32 achievement rewards, auth triggers + backfill, server-side monotonic merge & atomic wallet RPCs, strict Row Level Security policies, explicit `GRANT`/`REVOKE` Data API access rules, and reloads the PostgREST schema cache.
-3. **Configure Authentication Redirect URLs** (**Authentication → URL Configuration**):
-   - **Site URL**: `https://afterimage-by-glitchworks.netlify.app`
-   - **Additional Redirect URLs**:
-     - `https://afterimage-by-glitchworks.netlify.app`
-     - `https://afterimage-by-glitchworks.netlify.app/`
-     - `https://afterimage-by-glitchworks.netlify.app/**`
-     - `https://afterimage-by-glitchworks.netlify.app/?gw_recovery=1`
-     - `http://localhost:5173` (optional, for local testing)
-     - `http://localhost:5173/**` (optional, for local testing)
-4. **Enable Providers** (**Authentication → Sign In / Providers**):
-   - **Email**: Enabled by default (supports sign-up, sign-in, and password recovery emails).
-   - **Google**: Toggle on and enter your Google OAuth 2.0 Web Client ID & Secret from Google Cloud Console. Add `https://<your-project-ref>.supabase.co/auth/v1/callback` as an Authorized redirect URI in Google Cloud Console.
-5. **Configure Netlify Environment Variables** (**Site configuration → Environment variables**):
-   - `VITE_SUPABASE_URL` — your Supabase Project URL (`https://<project-ref>.supabase.co`)
-   - `VITE_SUPABASE_PUBLISHABLE_KEY` — your Supabase publishable key (`sb_publishable_...`)
-   - *(Legacy `VITE_SUPABASE_ANON_KEY` is also accepted as a fallback if `VITE_SUPABASE_PUBLISHABLE_KEY` is unset. Never expose a `secret` / `service_role` key in `VITE_*` variables.)*
-   - Trigger a Netlify deploy after saving variables.
+| Layer | Official Package | Purpose |
+| :--- | :--- | :--- |
+| **Authentication** | `@netlify/identity` | Email/password registration, sign-in, sign-out, persistent `nf_jwt` session cookies, password recovery, email confirmation, invite links, and optional 1-click Google OAuth |
+| **Managed Database** | `@netlify/database` | Automatically provisioned PostgreSQL database with isolated per-branch Deploy Preview databases |
+| **Automatic Migrations** | `netlify/database/migrations/` | Executed automatically during every Netlify deploy before publishing (no manual table creation) |
+| **Server API** | `@netlify/functions` (`netlify/functions/api.mts`) | Functions v2 routes at `/api/*` enforcing server-side JWT verification, CSRF origin checks, atomic `FOR UPDATE` GlitchCoin wallet transactions, duplicate reward locks, cosmetic ownership checks, and conflict-aware save merging |
 
-## Local / Sandbox Development Server
+> **Security**: `NETLIFY_DB_URL` is injected strictly on the server inside Netlify Functions and is never imported by or exposed to browser code.
 
-When Supabase environment variables are not set, AFTERIMAGE automatically targets `/api` (proxied to `server/index.mjs` on port `8787`):
+---
 
+## Netlify Plan Requirements
+
+- **Netlify Database** (`@netlify/database`) and **Netlify Identity** (`@netlify/identity`) are available on **Netlify Credit-based plans** (Identity includes unlimited active users at no additional cost).
+- If the site is on a legacy plan without Netlify Database or before Identity is enabled, AFTERIMAGE automatically detects the status, displays an honest notice in the **SIGN IN** dialog, and keeps **100% of local guest gameplay and saves working offline/locally**.
+
+---
+
+## Production Setup (Netlify Dashboard — ~1 Minute)
+
+1. **Deploy the branch/PR to Netlify**
+   - Because `@netlify/database` is installed in `package.json`, Netlify automatically provisions the managed PostgreSQL database on deploy.
+   - Netlify automatically executes `netlify/database/migrations/20261204120000_init_glitchworks_accounts/migration.sql` before publish, creating all 8 `gw_*` tables, indexes, integrity checks, 33 cosmetics, and 32 achievements idempotently.
+   - No `VITE_*` environment variables need to be set.
+
+2. **Enable Netlify Identity** *(required once per site)*
+   - Open your site in the **Netlify Dashboard → Identity → Enable Identity**.
+   - Under **Registration preferences**, keep **Open** enabled so players can register with email & password.
+   - *(Optional)* Under **Emails**, customize sender/templates or enable auto-confirmation if you prefer instant sign-in without clicking a verification email.
+
+3. **Enable Google Sign-In** *(optional — 1-click, no external Google Cloud setup needed)*
+   - Open **Identity → Registration → External providers → Add provider → Google**.
+   - Select **Use default configuration** to use Netlify's built-in OAuth app (no Google Cloud Console client ID/secret required).
+   - The **Continue with Google** button activates automatically inside AFTERIMAGE's Sign-In modal — no rebuild or redeploy required.
+
+---
+
+## Local Development
+
+### Option A — Netlify CLI (mirrors production)
 ```bash
-npm run server   # Node 22 + SQLite API on 0.0.0.0:8787
-npm run dev      # Vite dev server on 0.0.0.0:5173
+npm install
+npx netlify dev
+```
+Apply pending SQL migrations to your local Netlify Database instance:
+```bash
+npx netlify database migrations apply
 ```
 
-## Multi-Game Compatibility
+### Option B — Standalone Local SQLite API Server (offline / sandbox)
+```bash
+npm run server   # http://localhost:8787 (data/glitchworks.db)
+npm run dev      # http://localhost:5173 (Vite proxies /api -> 127.0.0.1:8787)
+```
+The frontend automatically detects `{ provider: "api" }` when running against `server/index.mjs` locally and switches seamlessly to native Netlify Identity + Netlify Database on Netlify deployments.
 
-Future GlitchWorks titles can connect to the same Supabase project with their own `game_id` slug (e.g., `comet-dodge`). Players automatically share `gw_profiles`, authentication credentials, and `gw_wallet_ledger`, while `gw_game_saves`, `gw_guest_migrations`, and `gw_leaderboard_entries` stay isolated per `game_id`.
+---
+
+## API Routes (`netlify/functions/api.mts`)
+
+- `GET /api/health` — Database, migration, and Identity readiness probe
+- `GET /api/auth/config` — Public capability discovery (Identity, Google OAuth, Database readiness)
+- `GET /api/account/session` — Authenticated profile + versioned cloud save bootstrap
+- `PATCH /api/account/profile` — Update display name, avatar color, and validated `http(s)` avatar URL
+- `GET /api/wallet/ledger` — Authoritative GlitchCoin transaction history
+- `POST /api/wallet/reward` — Idempotent server-calculated rewards (`level_clear`, `achievement`, `terminal`, `infinite_tier`)
+- `POST /api/wallet/purchase` — Atomic `FOR UPDATE` cosmetic purchase & auto-equip
+- `GET /api/sync/save` / `PUT /api/sync/save` — Monotonic conflict-aware save synchronization
+- `POST /api/sync/migrate-guest` — One-time capped, anti-duplicate local guest progress migration
+- `POST /api/leaderboards/submit` / `GET /api/leaderboards/global` — Online global & personal leaderboards (zero emails exposed)
+
+## Multi-Game Compatibility (Universal GlitchWorks Account)
+
+Future GlitchWorks titles can target the same database using their own `game_id` slug (e.g., `comet-dodge`). Players automatically share `gw_profiles`, authentication identity, and `gw_wallet_ledger`, while `gw_game_saves`, `gw_guest_migrations`, and `gw_leaderboard_entries` remain isolated per `game_id`.

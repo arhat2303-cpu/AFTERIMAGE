@@ -171,14 +171,15 @@ export class ApiCloudProvider implements CloudAccountProvider {
     if (!cfg.available) {
       return {
         redirected: false,
-        message: 'Cloud account backend is not connected yet. See docs/CLOUD_ACCOUNTS_SETUP.md to enable Supabase Auth & Google Sign-In on Netlify.',
+        message:
+          'Cloud account backend is not connected yet. See docs/CLOUD_ACCOUNTS_SETUP.md to enable Netlify Identity & Netlify Database.',
       };
     }
     if (!cfg.googleOAuthEnabled) {
       return {
         redirected: false,
         message:
-          'Google Sign-In requires Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET on the API server, or enabling Google in Supabase Auth). You can sign in or create an account with email right now.',
+          'Google Sign-In requires Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET on the local API server, or toggling Google on in Netlify Identity). You can sign in or create an account with email right now.',
       };
     }
     window.location.assign(this.url('/api/auth/google'));

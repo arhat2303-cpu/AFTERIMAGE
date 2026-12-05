@@ -15,6 +15,7 @@ import {
   loadPendingSyncQueue,
   markMigrationKeyHandled,
   persistPendingSyncQueue,
+  resolveCloudProvider,
   saveAccountCache,
   setLastActiveUserId,
 } from '@/services/glitchworksClient';
@@ -66,6 +67,7 @@ interface AccountStore {
   authModalOpen: boolean;
   authModalTab: AuthModalTab;
   recoveryToken: string | null;
+  inviteToken: string | null;
   profileModalOpen: boolean;
   migrationPrompt: PendingMigrationState | null;
   migrationBusy: boolean;
@@ -189,8 +191,9 @@ function parseAuthUrlParams(): {
     url.searchParams.get('error_description') || hashParams.get('error_description');
   const hadOAuthCode = Boolean(url.searchParams.get('code'));
 
-  // Strip our custom markers & OAuth error params immediately, but preserve ?code=
-  // and Supabase recovery hash fragments until Supabase JS exchanges them.
+  // Strip our custom markers & OAuth error params immediately, while preserving
+  // Netlify Identity callback hash tokens (#access_token, #confirmation_token,
+  // #recovery_token, #invite_token, #email_change_token) until handleAuthCallback() runs.
   const shouldCleanSearch = Boolean(
     resetToken ||
       url.searchParams.get('gw_recovery') ||
@@ -382,6 +385,7 @@ export const useAccountStore = create<AccountStore>((set, get) => {
     authModalOpen: false,
     authModalTab: 'signin',
     recoveryToken: null,
+    inviteToken: null,
     profileModalOpen: false,
     migrationPrompt: null,
     migrationBusy: false,
@@ -414,7 +418,43 @@ export const useAccountStore = create<AccountStore>((set, get) => {
         });
       }
 
-      const provider = getCloudProvider();
+      const provider = await resolveCloudProvider();
+
+      let callbackType: 'oauth' | 'confirmation' | 'recovery' | 'invite' | 'email_change' | null =
+        null;
+      if (provider.processAuthCallback) {
+        try {
+          const cb = await provider.processAuthCallback();
+          if (cb) {
+            callbackType = cb.type;
+            if (cb.type === 'recovery') {
+              set({
+                authModalOpen: true,
+                authModalTab: 'recovery',
+                recoveryToken: cb.token ?? null,
+                inviteToken: null,
+              });
+            } else if (cb.type === 'invite') {
+              set({
+                authModalOpen: true,
+                authModalTab: 'recovery',
+                recoveryToken: null,
+                inviteToken: cb.token ?? null,
+                authNotice: 'Set a password to activate your invited GlitchWorks Account.',
+              });
+            }
+          }
+        } catch (cbErr) {
+          const msg =
+            cbErr instanceof Error ? cbErr.message : 'Authentication link is invalid or expired.';
+          set({ authNotice: msg });
+          useAppStore.getState().pushToast({
+            kind: 'warning',
+            title: 'Sign-In Issue',
+            subtitle: msg,
+          });
+        }
+      }
 
       // Attach online/offline/visibility & auth change listeners once
       if (!listenersDetach && typeof window !== 'undefined') {
@@ -506,14 +546,26 @@ export const useAccountStore = create<AccountStore>((set, get) => {
         }
 
         const session = await provider.getSession(GLITCHWORKS_GAME_ID);
-        if (hadOAuthCode) cleanAuthCallbackUrl();
+        if (hadOAuthCode || callbackType) cleanAuthCallbackUrl();
         if (session.authenticated && session.user) {
           applyAuthenticatedSession(session, false, true);
-          if (authSuccess || hadOAuthCode) {
+          if (authSuccess || hadOAuthCode || callbackType === 'oauth') {
             useAppStore.getState().pushToast({
               kind: 'info',
               title: `Welcome, ${session.user.displayName}`,
               subtitle: 'Signed in · Cloud Sync active.',
+            });
+          } else if (callbackType === 'confirmation') {
+            useAppStore.getState().pushToast({
+              kind: 'info',
+              title: 'Email Confirmed',
+              subtitle: `Welcome, ${session.user.displayName} · Cloud Sync active.`,
+            });
+          } else if (callbackType === 'email_change') {
+            useAppStore.getState().pushToast({
+              kind: 'info',
+              title: 'Email Updated',
+              subtitle: 'Your GlitchWorks Account email has been verified.',
             });
           }
         } else {
@@ -666,11 +718,31 @@ export const useAccountStore = create<AccountStore>((set, get) => {
         const provider = getCloudProvider();
         const res = await provider.completePasswordReset({
           token: get().recoveryToken ?? undefined,
+          inviteToken: get().inviteToken ?? undefined,
           newPassword,
         });
+        const activeSession = await provider.getSession(GLITCHWORKS_GAME_ID).catch(() => null);
+        if (activeSession?.authenticated && activeSession.user) {
+          applyAuthenticatedSession(activeSession, true, true);
+          set({
+            authBusy: false,
+            recoveryToken: null,
+            inviteToken: null,
+            authModalOpen: false,
+            authModalTab: 'signin',
+            authNotice: null,
+          });
+          useAppStore.getState().pushToast({
+            kind: 'info',
+            title: 'Password Saved',
+            subtitle: res.message,
+          });
+          return { ok: true, message: res.message };
+        }
         set({
           authBusy: false,
           recoveryToken: null,
+          inviteToken: null,
           authModalTab: 'signin',
           authNotice: res.message,
         });

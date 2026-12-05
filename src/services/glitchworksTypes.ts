@@ -30,12 +30,23 @@ export interface GlitchWorksUser {
   updatedAt: number;
 }
 
+export interface AuthCallbackEvent {
+  type: 'oauth' | 'confirmation' | 'recovery' | 'invite' | 'email_change';
+  token?: string;
+  email?: string;
+}
+
 export interface AuthBackendConfig {
-  provider: 'supabase' | 'api' | 'none';
+  provider: 'netlify' | 'api' | 'none';
   available: boolean;
+  databaseConfigured?: boolean;
+  identityConfigured?: boolean;
   emailAuthEnabled: boolean;
   googleOAuthEnabled: boolean;
   passwordResetEmailEnabled: boolean;
+  disableSignup?: boolean;
+  autoconfirm?: boolean;
+  statusMessage?: string;
   gameId: string;
 }
 
@@ -163,7 +174,8 @@ export type PendingSyncOp =
     };
 
 export interface CloudAccountProvider {
-  readonly kind: 'supabase' | 'api';
+  readonly kind: 'netlify' | 'api';
+  processAuthCallback?(): Promise<AuthCallbackEvent | null>;
   getConfig(): Promise<AuthBackendConfig>;
   getSession(gameId?: string): Promise<SessionPayload>;
   signUpWithEmail(input: {
@@ -179,7 +191,11 @@ export interface CloudAccountProvider {
     emailDeliveryConfigured: boolean;
     message: string;
   }>;
-  completePasswordReset(input: { token?: string; newPassword: string }): Promise<{ message: string }>;
+  completePasswordReset(input: {
+    token?: string;
+    inviteToken?: string;
+    newPassword: string;
+  }): Promise<{ message: string }>;
   updateProfile(patch: {
     displayName?: string;
     avatarColor?: string;

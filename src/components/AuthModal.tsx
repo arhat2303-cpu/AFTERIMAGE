@@ -40,6 +40,7 @@ function GoogleMark() {
 export function AuthModal() {
   const open = useAccountStore((s) => s.authModalOpen);
   const tab = useAccountStore((s) => s.authModalTab);
+  const inviteToken = useAccountStore((s) => s.inviteToken);
   const config = useAccountStore((s) => s.config);
   const busy = useAccountStore((s) => s.authBusy);
   const storeNotice = useAccountStore((s) => s.authNotice);
@@ -216,11 +217,14 @@ export function AuthModal() {
           <div className="gw-alert gw-alert--info" role="status" data-testid="auth-backend-notice">
             <AlertCircle size={15} />
             <div>
-              <strong>Cloud service not connected on this host yet.</strong> Add your free Supabase
-              project credentials (<code>VITE_SUPABASE_URL</code> &amp;{' '}
-              <code>VITE_SUPABASE_PUBLISHABLE_KEY</code>) to Netlify or run{' '}
-              <code>npm run server</code> locally. Guest gameplay &amp; local saves remain fully
-              available.
+              <strong>Cloud accounts not enabled on this host yet.</strong>{' '}
+              {config.statusMessage || (
+                <>
+                  Enable <strong>Netlify Identity</strong> and <strong>Netlify Database</strong> on
+                  your Netlify site (Credit-based plan), or run <code>netlify dev</code> locally.
+                  Guest gameplay &amp; local saves remain fully available.
+                </>
+              )}
             </div>
           </div>
         )}
@@ -241,26 +245,27 @@ export function AuthModal() {
 
         {(tab === 'signin' || tab === 'signup') && (
           <>
-            {/* Google OAuth Button */}
-            <button
-              type="button"
-              className="gw-google-btn"
-              onClick={handleGoogle}
-              disabled={busy}
-              data-testid="btn-auth-google"
-            >
-              <GoogleMark />
-              <span>Continue with Google</span>
-              {config.available && !config.googleOAuthEnabled && (
-                <span className="gw-pill-micro mono">SETUP REQ</span>
-              )}
-            </button>
+            {/* Show Google Sign-In prominently whenever enabled in Netlify Identity (uses Netlify's default OAuth app) */}
+            {config.googleOAuthEnabled && (
+              <>
+                <button
+                  type="button"
+                  className="gw-google-btn"
+                  onClick={handleGoogle}
+                  disabled={busy}
+                  data-testid="btn-auth-google"
+                >
+                  <GoogleMark />
+                  <span>Continue with Google</span>
+                </button>
 
-            <div className="gw-divider mono" aria-hidden="true">
-              <span>OR WITH EMAIL</span>
-            </div>
+                <div className="gw-divider mono" aria-hidden="true">
+                  <span>OR WITH EMAIL</span>
+                </div>
+              </>
+            )}
 
-            {/* Mode Switcher Tabs */}
+            {/* Mode Switcher Tabs (Email auth prioritized when external OAuth is not enabled) */}
             <div className="gw-tab-bar" role="tablist" aria-label="Authentication method">
               <button
                 type="button"
@@ -272,16 +277,18 @@ export function AuthModal() {
               >
                 Sign in with email
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'signup'}
-                className={`gw-tab-btn ${tab === 'signup' ? 'active' : ''}`}
-                onClick={() => setTab('signup')}
-                data-testid="tab-auth-signup"
-              >
-                Create account
-              </button>
+              {!config.disableSignup && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'signup'}
+                  className={`gw-tab-btn ${tab === 'signup' ? 'active' : ''}`}
+                  onClick={() => setTab('signup')}
+                  data-testid="tab-auth-signup"
+                >
+                  Create account
+                </button>
+              )}
             </div>
           </>
         )}
@@ -493,8 +500,9 @@ export function AuthModal() {
         {tab === 'recovery' && (
           <form className="gw-form" onSubmit={handleRecovery} data-testid="form-recovery" noValidate>
             <p className="gw-hint-text">
-              Set a new password for your GlitchWorks Account. Active sessions on other devices will
-              require signing in again.
+              {inviteToken
+                ? 'Choose a password to activate your invited GlitchWorks Account.'
+                : 'Set a new password for your GlitchWorks Account. Active sessions on other devices will require signing in again.'}
             </p>
             <label className="gw-field">
               <span className="gw-field-label">New Password (8+ characters)</span>
@@ -529,7 +537,7 @@ export function AuthModal() {
             </label>
             <button type="submit" className="gw-submit-btn" disabled={busy}>
               {busy ? <Loader2 size={15} className="gw-spin" /> : null}
-              <span>UPDATE PASSWORD</span>
+              <span>{inviteToken ? 'ACTIVATE ACCOUNT' : 'UPDATE PASSWORD'}</span>
             </button>
           </form>
         )}

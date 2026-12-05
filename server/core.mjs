@@ -554,7 +554,7 @@ export function createGlitchWorksApi(db, options = {}) {
           emailSent: false,
           emailDeliveryConfigured: false,
           error:
-            'Automated password reset emails are not configured on this server yet. Connect Supabase Auth or configure RESEND_API_KEY to enable recovery emails. Signed-in players can change their password in Account Settings.',
+            'Automated password reset emails are not configured on this local server yet. Deploy with Netlify Identity or configure RESEND_API_KEY to enable recovery emails. Signed-in players can change their password in Account Settings.',
         });
       }
 

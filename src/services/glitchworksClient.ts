@@ -2,7 +2,7 @@ import type { SaveData } from '@/game/core/types';
 import { sanitizeSaveData } from '@/storage/saveSystem';
 import { ApiCloudProvider } from './apiProvider';
 import type { CloudAccountProvider, PendingSyncOp } from './glitchworksTypes';
-import { SupabaseCloudProvider } from './supabaseProvider';
+import { NetlifyCloudProvider } from './netlifyProvider';
 
 export const GUEST_BACKUP_STORAGE_KEY = 'afterimage_guest_save_backup_v1';
 export const PENDING_SYNC_STORAGE_KEY = 'afterimage_pending_sync_v1';
@@ -20,43 +20,75 @@ function readEnv(key: string): string {
   }
 }
 
-export function resolveSupabaseConfig(
-  envOverride?: MetaEnv
-): { url: string; key: string } | null {
-  const get = (k: string) =>
-    envOverride ? (envOverride[k] ?? '').trim() : readEnv(k);
-  const url = get('VITE_SUPABASE_URL');
-  // Prefer modern Supabase publishable key (sb_publishable_...), fallback to legacy anon key
-  const key = get('VITE_SUPABASE_PUBLISHABLE_KEY') || get('VITE_SUPABASE_ANON_KEY');
-  if (url && key && /^https?:\/\//i.test(url)) {
-    return { url, key };
-  }
-  return null;
-}
-
 let cachedProvider: CloudAccountProvider | null = null;
+let testProviderOverride = false;
 
 /**
- * Selects the active GlitchWorks Account backend automatically:
- * 1. Supabase Auth + PostgreSQL when VITE_SUPABASE_URL and
- *    VITE_SUPABASE_PUBLISHABLE_KEY (or legacy VITE_SUPABASE_ANON_KEY) are set
- *    (recommended free-tier setup for Netlify).
- * 2. Self-hosted GlitchWorks Account API server (`/api/...` or VITE_GLITCHWORKS_API_URL).
+ * Selects the active GlitchWorks Account backend:
+ * 1. Native Netlify stack (@netlify/identity + Netlify Functions /api/* + @netlify/database)
+ *    with zero frontend environment variables required.
+ * 2. Local / self-hosted SQLite API server (`server/index.mjs`) when
+ *    `VITE_GLITCHWORKS_API_URL` is configured explicitly or when `/api/auth/config`
+ *    identifies `{ provider: "api" }` during local Vite development.
  */
+export function resolveProviderKind(
+  apiConfigPayload?: { provider?: string } | null,
+  envOverride?: MetaEnv
+): 'netlify' | 'api' {
+  const explicitApiBase = envOverride
+    ? (envOverride.VITE_GLITCHWORKS_API_URL ?? '').trim()
+    : readEnv('VITE_GLITCHWORKS_API_URL');
+  if (explicitApiBase) return 'api';
+  if (apiConfigPayload?.provider === 'api') return 'api';
+  return 'netlify';
+}
+
 export function getCloudProvider(): CloudAccountProvider {
   if (cachedProvider) return cachedProvider;
-  const supa = resolveSupabaseConfig();
-  if (supa) {
-    cachedProvider = new SupabaseCloudProvider(supa.url, supa.key);
+  const apiBase = readEnv('VITE_GLITCHWORKS_API_URL');
+  if (apiBase) {
+    cachedProvider = new ApiCloudProvider(apiBase);
     return cachedProvider;
   }
+  cachedProvider = new NetlifyCloudProvider();
+  return cachedProvider;
+}
+
+export async function resolveCloudProvider(): Promise<CloudAccountProvider> {
+  if (testProviderOverride && cachedProvider) return cachedProvider;
   const apiBase = readEnv('VITE_GLITCHWORKS_API_URL');
-  cachedProvider = new ApiCloudProvider(apiBase);
+  if (apiBase) {
+    cachedProvider = new ApiCloudProvider(apiBase);
+    return cachedProvider;
+  }
+
+  try {
+    const res = await fetch('/api/auth/config', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      credentials: 'include',
+    });
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.includes('application/json')) {
+      const payload = (await res.json()) as { provider?: string };
+      if (resolveProviderKind(payload) === 'api') {
+        cachedProvider = new ApiCloudProvider('');
+        return cachedProvider;
+      }
+    }
+  } catch {
+    // Offline or no local API server — stick with native Netlify provider
+  }
+
+  if (!cachedProvider || cachedProvider.kind !== 'netlify') {
+    cachedProvider = new NetlifyCloudProvider();
+  }
   return cachedProvider;
 }
 
 export function setCloudProviderForTests(provider: CloudAccountProvider | null): void {
   cachedProvider = provider;
+  testProviderOverride = provider !== null;
 }
 
 function safeStorage(): Storage | undefined {

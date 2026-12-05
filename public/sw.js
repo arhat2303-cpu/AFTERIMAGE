@@ -29,7 +29,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/.netlify/')) return;
 
   // Network-first for HTML navigations so fresh deploys arrive promptly, offline fallback to cached shell
   if (req.mode === 'navigate') {

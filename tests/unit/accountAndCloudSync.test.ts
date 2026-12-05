@@ -14,7 +14,7 @@ import { COSMETIC_ITEMS } from '@/data/cosmetics';
 import { CAMPAIGN_LEVELS } from '@/game/levels/campaignLevels';
 import { LeaderboardsScreen } from '@/screens/LeaderboardsScreen';
 import { MainMenuScreen } from '@/screens/MainMenuScreen';
-import { resolveSupabaseConfig } from '@/services/glitchworksClient';
+import { resolveProviderKind } from '@/services/glitchworksClient';
 import type { SyncStatus } from '@/services/glitchworksTypes';
 import {
   buildStableMigrationKey,
@@ -25,6 +25,17 @@ import {
 import { useAccountStore } from '@/state/useAccountStore';
 import { useAppStore } from '@/state/useAppStore';
 import { createDefaultSaveData, createDefaultSettings } from '@/storage/saveSystem';
+import {
+  ACHIEVEMENT_REWARDS as NETLIFY_ACHIEVEMENT_REWARDS,
+  COSMETIC_PRICES as NETLIFY_COSMETIC_PRICES,
+  STARTER_COSMETICS as NETLIFY_STARTER_COSMETICS,
+} from '../../netlify/functions/lib/catalog';
+import {
+  createNetlifyApiHandler,
+  type PgClientLike,
+  type PgPoolLike,
+  type VerifiedIdentityUser,
+} from '../../netlify/functions/lib/pgCore';
 // @ts-expect-error — plain ESM server modules live outside tsconfig src/
 import { ACHIEVEMENT_REWARDS, COSMETIC_PRICES } from '../../server/catalog.mjs';
 // @ts-expect-error — plain ESM server modules live outside tsconfig src/
@@ -121,28 +132,52 @@ describe('GlitchWorks Account, Cross-Device Cloud Sync, Wallet Security & Global
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('keeps 100% price and reward parity across client data, Node API catalog, supabase/setup.sql, and migrations — with explicit Data API grants & RLS', () => {
+  it('keeps 100% price and reward parity across client data, Netlify Functions catalog, Node API catalog, and automatic Netlify Database migrations — with zero Supabase leftovers', () => {
     const repoRoot = path.resolve(__dirname, '../..');
-    const setupSql = fs.readFileSync(path.join(repoRoot, 'supabase/setup.sql'), 'utf8');
-    const migrationSql = fs.readFileSync(
-      path.join(repoRoot, 'supabase/migrations/001_glitchworks_accounts.sql'),
-      'utf8'
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+    const netlifyToml = fs.readFileSync(path.join(repoRoot, 'netlify.toml'), 'utf8');
+    const swJs = fs.readFileSync(path.join(repoRoot, 'public/sw.js'), 'utf8');
+    const migrationPath = path.join(
+      repoRoot,
+      'netlify/database/migrations/20261204120000_init_glitchworks_accounts/migration.sql'
     );
-    expect(setupSql).toBe(migrationSql);
+    const migrationSql = fs.readFileSync(migrationPath, 'utf8');
 
+    // Official Netlify native packages installed; Supabase completely removed
+    expect(pkgJson.dependencies['@netlify/database']).toBeTruthy();
+    expect(pkgJson.dependencies['@netlify/identity']).toBeTruthy();
+    expect(pkgJson.dependencies['@netlify/functions']).toBeTruthy();
+    expect(pkgJson.dependencies['@supabase/supabase-js']).toBeUndefined();
+    expect(fs.existsSync(path.join(repoRoot, 'supabase'))).toBe(false);
+    expect(fs.existsSync(path.join(repoRoot, 'src/services/supabaseProvider.ts'))).toBe(false);
+
+    // netlify.toml configures Functions directory, non-forced SPA fallback, and no-store /api/*
+    expect(netlifyToml).toContain('[functions]');
+    expect(netlifyToml).toContain('directory = "netlify/functions"');
+    expect(netlifyToml).toContain('for = "/api/*"');
+    expect(netlifyToml).toContain('no-store');
+    expect(swJs).toContain('/.netlify/');
+
+    // Exact 33 cosmetics parity across client, local server, Netlify Functions, and migration SQL
     expect(Object.keys(COSMETIC_PRICES).length).toBe(COSMETIC_ITEMS.length);
+    expect(Object.keys(NETLIFY_COSMETIC_PRICES).length).toBe(COSMETIC_ITEMS.length);
+    expect(NETLIFY_STARTER_COSMETICS.length).toBe(7);
     for (const item of COSMETIC_ITEMS) {
       expect(COSMETIC_PRICES[item.id]).toBe(item.price);
-      expect(setupSql).toContain(`'${item.id}', ${item.price}`);
+      expect(NETLIFY_COSMETIC_PRICES[item.id]).toBe(item.price);
+      expect(migrationSql).toContain(`'${item.id}', ${item.price}`);
     }
 
+    // Exact 32 achievements parity across client, local server, Netlify Functions, and migration SQL
     expect(Object.keys(ACHIEVEMENT_REWARDS).length).toBe(ACHIEVEMENTS.length);
+    expect(Object.keys(NETLIFY_ACHIEVEMENT_REWARDS).length).toBe(ACHIEVEMENTS.length);
     for (const ach of ACHIEVEMENTS) {
       expect(ACHIEVEMENT_REWARDS[ach.id]).toEqual({ coins: ach.coins, xp: ach.xp });
-      expect(setupSql).toContain(`'${ach.id}', ${ach.coins}, ${ach.xp}`);
+      expect(NETLIFY_ACHIEVEMENT_REWARDS[ach.id]).toEqual({ coins: ach.coins, xp: ach.xp });
+      expect(migrationSql).toContain(`'${ach.id}', ${ach.coins}, ${ach.xp}`);
     }
 
-    // Verify disabled-auto-API-access explicit grants, RLS on all 8 tables, built-in sha256, & zero secret leaks
+    // Standard PostgreSQL migration defines all 8 gw_* tables with zero Supabase-specific roles/auth schema
     for (const tbl of [
       'gw_games',
       'gw_profiles',
@@ -153,52 +188,465 @@ describe('GlitchWorks Account, Cross-Device Cloud Sync, Wallet Security & Global
       'gw_achievement_catalog',
       'gw_leaderboard_entries',
     ]) {
-      expect(setupSql).toContain(`alter table public.${tbl} enable row level security;`);
+      expect(migrationSql).toMatch(new RegExp(`CREATE TABLE IF NOT EXISTS\\s+${tbl}\\b`, 'i'));
     }
-    expect(setupSql).toContain('grant usage on schema public to anon, authenticated;');
-    expect(setupSql).toContain('revoke all on table');
-    expect(setupSql).toContain('grant select on table');
-    expect(setupSql).toContain('pg_catalog.sha256(');
-    expect(setupSql).not.toMatch(/\bencode\(\s*digest\(/);
-    expect(setupSql).toContain("notify pgrst, 'reload schema';");
-    for (const fn of [
-      'gw_ensure_profile(text)',
-      'gw_update_profile(text, text, text)',
-      'gw_claim_reward(text, text, text, text, integer, boolean, integer)',
-      'gw_purchase_cosmetic(text, text, boolean)',
-      'gw_sync_game_save(text, jsonb, integer)',
-      'gw_migrate_guest_progress(text, text, jsonb, jsonb)',
-      'gw_submit_leaderboard_score(text, text, text, text, text, integer, numeric, integer, boolean, integer, text, bigint)',
-      'gw_get_global_leaderboard(text, text, text, text, integer)',
-    ]) {
-      expect(setupSql).toContain(`grant execute on function public.${fn}`);
+    expect(migrationSql).not.toMatch(/\bauth\.users\b/i);
+    expect(migrationSql).not.toMatch(/\bpgrst\b/i);
+
+    // Zero database connection strings or @netlify/database imports leaked into browser src/
+    const walkSrc = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+        const full = path.join(dir, ent.name);
+        return ent.isDirectory() ? walkSrc(full) : [full];
+      });
+    for (const file of walkSrc(path.join(repoRoot, 'src'))) {
+      const content = fs.readFileSync(file, 'utf8');
+      expect(content).not.toMatch(/(?:from|import|require)\s*\(?\s*['"]@netlify\/database['"]/);
+      expect(content).not.toContain('NETLIFY_DB_URL');
+      expect(content).not.toContain('VITE_SUPABASE_');
     }
 
-    // Verify Netlify environment variable resolution prioritizes VITE_SUPABASE_PUBLISHABLE_KEY
+    // Provider resolution defaults to native Netlify with zero required VITE_* env vars
+    expect(resolveProviderKind(undefined, {})).toBe('netlify');
+    expect(resolveProviderKind({ provider: 'netlify' }, {})).toBe('netlify');
+    expect(resolveProviderKind({ provider: 'api' }, {})).toBe('api');
     expect(
-      resolveSupabaseConfig({
-        VITE_SUPABASE_URL: 'https://demo.supabase.co',
-        VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_abc123',
-        VITE_SUPABASE_ANON_KEY: 'legacy_anon_xyz',
-      })
-    ).toEqual({ url: 'https://demo.supabase.co', key: 'sb_publishable_abc123' });
+      resolveProviderKind({ provider: 'netlify' }, { VITE_GLITCHWORKS_API_URL: 'https://api.example.com' })
+    ).toBe('api');
+  });
 
-    expect(
-      resolveSupabaseConfig({
-        VITE_SUPABASE_URL: 'https://demo.supabase.co',
-        VITE_SUPABASE_ANON_KEY: 'legacy_anon_xyz',
-      })
-    ).toEqual({ url: 'https://demo.supabase.co', key: 'legacy_anon_xyz' });
+  it('executes Netlify Functions pgCore routes securely: graceful degradation, CSRF, auth, atomic rewards/purchases, stale merge, anti-dup guest migration, and email-safe leaderboards', async () => {
+    // Lightweight in-memory Postgres-compatible transactional pool exercising pgCore SQL paths
+    type Row = Record<string, unknown>;
+    interface MemState {
+      games: Map<string, Row>;
+      profiles: Map<string, Row>;
+      saves: Map<string, Row>;
+      ledger: Row[];
+      migrations: Row[];
+      leaderboard: Map<string, Row>;
+    }
+    const state: MemState = {
+      games: new Map([['afterimage', { id: 'afterimage', name: 'AFTERIMAGE' }]]),
+      profiles: new Map(),
+      saves: new Map(),
+      ledger: [],
+      migrations: [],
+      leaderboard: new Map(),
+    };
 
-    expect(
-      resolveSupabaseConfig({
-        VITE_SUPABASE_URL: 'not-a-url',
-        VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_abc123',
-      })
-    ).toBeNull();
+    const runQuery = async <T = Row>(sql: string, params: unknown[] = []) => {
+      const q = sql.replace(/\s+/g, ' ').trim();
+      if (q === 'BEGIN' || q === 'COMMIT' || q === 'ROLLBACK') return { rows: [] as T[] };
+      if (/^SELECT 1 FROM gw_games/i.test(q)) {
+        return { rows: [{ '?column?': 1 }] as T[] };
+      }
+      if (/^INSERT INTO gw_games/i.test(q)) {
+        const [id, name] = params as [string, string];
+        if (!state.games.has(id)) state.games.set(id, { id, name });
+        return { rows: [] as T[] };
+      }
+      if (/^INSERT INTO gw_profiles/i.test(q)) {
+        const [id, email, display_name, avatar_url, avatar_color] = params as [
+          string,
+          string,
+          string,
+          string | null,
+          string,
+        ];
+        if (!state.profiles.has(id)) {
+          const now = new Date().toISOString();
+          state.profiles.set(id, {
+            id,
+            email,
+            display_name,
+            avatar_url,
+            avatar_color,
+            wallet_balance: 0,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+        return { rows: [] as T[] };
+      }
+      if (/^SELECT id, email, display_name.*FROM gw_profiles WHERE id = \$1/i.test(q)) {
+        const row = state.profiles.get(String(params[0]));
+        return { rows: (row ? [{ ...row }] : []) as T[] };
+      }
+      if (/^UPDATE gw_profiles SET email = \$1/i.test(q)) {
+        const row = state.profiles.get(String(params[1]));
+        if (row) row.email = params[0];
+        return { rows: [] as T[] };
+      }
+      if (/^UPDATE gw_profiles SET display_name = COALESCE/i.test(q)) {
+        const [nextName, nextColor, hasAvatar, nextAvatar, id] = params as [
+          string | null,
+          string | null,
+          boolean,
+          string | null,
+          string,
+        ];
+        const row = state.profiles.get(id)!;
+        if (nextName !== null) row.display_name = nextName;
+        if (nextColor !== null) row.avatar_color = nextColor;
+        if (hasAvatar) row.avatar_url = nextAvatar;
+        row.updated_at = new Date().toISOString();
+        return { rows: [{ ...row }] as T[] };
+      }
+      if (/^UPDATE gw_profiles SET wallet_balance = \$1/i.test(q)) {
+        const row = state.profiles.get(String(params[1]))!;
+        row.wallet_balance = Number(params[0]);
+        row.updated_at = new Date().toISOString();
+        return { rows: [] as T[] };
+      }
+      if (/^INSERT INTO gw_game_saves/i.test(q)) {
+        const key = `${params[0]}::${params[1]}`;
+        if (!state.saves.has(key)) {
+          state.saves.set(key, {
+            user_id: params[0],
+            game_id: params[1],
+            revision: 1,
+            save_data: {},
+            updated_at: new Date().toISOString(),
+          });
+        }
+        return { rows: [] as T[] };
+      }
+      if (/^SELECT revision, save_data, updated_at FROM gw_game_saves/i.test(q)) {
+        const row = state.saves.get(`${params[0]}::${params[1]}`);
+        return { rows: (row ? [{ ...row }] : []) as T[] };
+      }
+      if (/^UPDATE gw_game_saves SET save_data/i.test(q)) {
+        const [jsonStr, rev, uid, gid] = params as [string, number, string, string];
+        state.saves.set(`${uid}::${gid}`, {
+          user_id: uid,
+          game_id: gid,
+          revision: rev,
+          save_data: JSON.parse(jsonStr),
+          updated_at: new Date().toISOString(),
+        });
+        return { rows: [] as T[] };
+      }
+      if (/^SELECT coins FROM gw_achievement_catalog/i.test(q)) {
+        const ach = NETLIFY_ACHIEVEMENT_REWARDS[String(params[1])];
+        return { rows: (ach ? [{ coins: ach.coins }] : []) as T[] };
+      }
+      if (/^SELECT price, slot FROM gw_cosmetic_catalog/i.test(q)) {
+        const itemId = String(params[1]);
+        const price = NETLIFY_COSMETIC_PRICES[itemId];
+        if (price === undefined) return { rows: [] as T[] };
+        const slot = itemId.startsWith('skin_') ? 'skinId' : 'badgeId';
+        return { rows: [{ price, slot }] as T[] };
+      }
+      if (/^SELECT id FROM gw_wallet_ledger WHERE idempotency_key = \$1/i.test(q)) {
+        const found = state.ledger.find((r) => r.idempotency_key === params[0]);
+        return { rows: (found ? [{ id: found.id }] : []) as T[] };
+      }
+      if (/^SELECT idempotency_key FROM gw_wallet_ledger WHERE user_id = \$1 AND game_id = \$2/i.test(q)) {
+        return {
+          rows: state.ledger
+            .filter((r) => r.user_id === params[0] && r.game_id === params[1])
+            .map((r) => ({ idempotency_key: r.idempotency_key })) as T[],
+        };
+      }
+      if (/^SELECT id, game_id, delta, balance_after, reason, ref_id, created_at FROM gw_wallet_ledger/i.test(q)) {
+        const rows = state.ledger
+          .filter((r) => r.user_id === params[0] && Number(r.delta) !== 0)
+          .slice()
+          .reverse()
+          .slice(0, Number(params[1]));
+        return { rows: rows as T[] };
+      }
+      if (/^INSERT INTO gw_wallet_ledger/i.test(q)) {
+        const [id, user_id, game_id, delta, balance_after, reason, ref_id, idempotency_key] =
+          params.length === 8
+            ? params
+            : params.length === 7
+              ? [params[0], params[1], params[2], params[3], params[4], 'guest_migration', params[5], params[6]]
+              : [params[0], params[1], params[2], 0, params[3], 'lock', params[4], params[5]];
+        if (!state.ledger.some((r) => r.idempotency_key === idempotency_key)) {
+          state.ledger.push({
+            id,
+            user_id,
+            game_id,
+            delta: Number(delta),
+            balance_after: Number(balance_after),
+            reason,
+            ref_id,
+            idempotency_key,
+            created_at: new Date().toISOString(),
+          });
+        }
+        return { rows: [] as T[] };
+      }
+      if (/^SELECT id FROM gw_guest_migrations/i.test(q)) {
+        const found = state.migrations.find(
+          (m) => m.user_id === params[0] && m.game_id === params[1] && m.migration_key === params[2]
+        );
+        return { rows: (found ? [{ id: found.id }] : []) as T[] };
+      }
+      if (/^INSERT INTO gw_guest_migrations/i.test(q)) {
+        state.migrations.push({
+          id: params[0],
+          user_id: params[1],
+          game_id: params[2],
+          migration_key: params[3],
+        });
+        return { rows: [] as T[] };
+      }
+      if (/^INSERT INTO gw_leaderboard_entries/i.test(q)) {
+        const id = String(params[0]);
+        if (!state.leaderboard.has(id)) {
+          state.leaderboard.set(id, {
+            id,
+            game_id: params[1],
+            user_id: params[2],
+            level_id: params[3],
+            level_name: params[4],
+            mode: params[5],
+            timelines_used: Number(params[6]),
+            time_seconds: Number(params[7]),
+            stars: Number(params[8]),
+            no_conflicts: Boolean(params[9]),
+            score: params[10],
+            date_key: params[11],
+            recorded_at: Number(params[12]),
+          });
+        }
+        return { rows: [] as T[] };
+      }
+      if (/^WITH filtered AS/i.test(q)) {
+        const gameId = String(params[0]);
+        const viewerId = params[1] ? String(params[1]) : null;
+        const rows = Array.from(state.leaderboard.values())
+          .filter((e) => e.game_id === gameId)
+          .sort(
+            (a, b) =>
+              Number(a.timelines_used) - Number(b.timelines_used) ||
+              Number(a.time_seconds) - Number(b.time_seconds)
+          )
+          .map((e, i) => {
+            const p = state.profiles.get(String(e.user_id))!;
+            return {
+              rank: i + 1,
+              ...e,
+              display_name: p.display_name,
+              avatar_url: p.avatar_url,
+              avatar_color: p.avatar_color,
+              is_current_user: viewerId !== null && e.user_id === viewerId,
+            };
+          });
+        return { rows: rows as T[] };
+      }
+      throw new Error(`Unhandled SQL in test stub: ${q}`);
+    };
 
-    // Ensure no direct INSERT/UPDATE/DELETE grants were accidentally given to client roles
-    expect(setupSql).not.toMatch(/\bgrant\s+(insert|update|delete|all)\b/i);
+    const pool: PgPoolLike = {
+      query: runQuery,
+      connect: async (): Promise<PgClientLike> => ({ query: runQuery, release: () => undefined }),
+    };
+
+    // 1. Missing Netlify Database (e.g. legacy plan) degrades honestly with 503 + capability message
+    const noDbHandler = createNetlifyApiHandler({
+      getPool: async () => null,
+      getIdentityUser: async () => null,
+      getIdentitySettings: async () => ({
+        available: true,
+        autoconfirm: false,
+        disableSignup: false,
+        googleEnabled: false,
+        emailEnabled: true,
+      }),
+      verifyOrigin: () => undefined,
+    });
+    const noDbCfg = await (await noDbHandler(new Request('https://afterimage.netlify.app/api/auth/config'))).json();
+    expect(noDbCfg.provider).toBe('netlify');
+    expect(noDbCfg.available).toBe(false);
+    expect(noDbCfg.databaseConfigured).toBe(false);
+    expect(noDbCfg.statusMessage).toContain('Credit-based');
+
+    const noDbSess = await noDbHandler(new Request('https://afterimage.netlify.app/api/account/session'));
+    expect(noDbSess.status).toBe(503);
+
+    // 2. Active Netlify Identity + Netlify Database handler
+    let activeUser: VerifiedIdentityUser | null = null;
+    const handler = createNetlifyApiHandler({
+      getPool: async () => pool,
+      getIdentityUser: async () => activeUser,
+      getIdentitySettings: async () => ({
+        available: true,
+        autoconfirm: true,
+        disableSignup: false,
+        googleEnabled: true,
+        emailEnabled: true,
+      }),
+      verifyOrigin: (req) => {
+        const origin = req.headers.get('origin');
+        if (origin !== 'https://afterimage.netlify.app') {
+          throw new Error('Origin mismatch');
+        }
+      },
+    });
+
+    const call = async (method: string, route: string, body?: unknown, origin = 'https://afterimage.netlify.app') => {
+      const headers: Record<string, string> = {};
+      if (method !== 'GET') headers.origin = origin;
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      const res = await handler(
+        new Request(`https://afterimage.netlify.app${route}`, {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        })
+      );
+      return { status: res.status, data: await res.json() };
+    };
+
+    // Health & config report full readiness including Google OAuth
+    const health = await call('GET', '/api/health');
+    expect(health.status).toBe(200);
+    expect(health.data.ok).toBe(true);
+    expect(health.data.migrationsApplied).toBe(true);
+
+    const cfg = await call('GET', '/api/auth/config');
+    expect(cfg.data.available).toBe(true);
+    expect(cfg.data.googleOAuthEnabled).toBe(true);
+
+    // Cross-origin POST blocked with 403 CSRF
+    const csrf = await call('POST', '/api/wallet/reward', {}, 'https://evil.example');
+    expect(csrf.status).toBe(403);
+
+    // Signed-out requests return 401 on protected routes
+    const unauth = await call('POST', '/api/wallet/purchase', { itemId: 'skin_phantom' });
+    expect(unauth.status).toBe(401);
+
+    // Sign in via Netlify Identity user
+    activeUser = {
+      id: 'nf_user_alpha',
+      email: 'alpha@glitchworks.app',
+      name: 'AlphaEcho',
+      provider: 'email',
+    };
+    const sess = await call('GET', '/api/account/session?gameId=afterimage');
+    expect(sess.status).toBe(200);
+    expect(sess.data.authenticated).toBe(true);
+    expect(sess.data.user.displayName).toBe('AlphaEcho');
+    expect(sess.data.user.walletBalance).toBe(0);
+
+    // Reject javascript: XSS avatar URL
+    const badProfile = await call('PATCH', '/api/account/profile', {
+      avatarUrl: 'javascript:alert(1)',
+    });
+    expect(badProfile.status).toBe(400);
+
+    // Claim level_clear reward (3 stars, no conflicts -> 75 + 75 + 15 = 165 GC)
+    const r1 = await call('POST', '/api/wallet/reward', {
+      kind: 'level_clear',
+      refId: 'lvl_01_first_echo',
+      stars: 3,
+      noConflicts: true,
+      idempotencyKey: 'clr_nf_001',
+    });
+    expect(r1.data.granted).toBe(165);
+    expect(r1.data.walletBalance).toBe(165);
+
+    // Exact duplicate blocked; second key cannot double-claim first_clear or stars (25 + 15 = 40 GC)
+    const r1Dup = await call('POST', '/api/wallet/reward', {
+      kind: 'level_clear',
+      refId: 'lvl_01_first_echo',
+      stars: 3,
+      noConflicts: true,
+      idempotencyKey: 'clr_nf_001',
+    });
+    expect(r1Dup.data.duplicate).toBe(true);
+    expect(r1Dup.data.granted).toBe(0);
+
+    const r1Repeat = await call('POST', '/api/wallet/reward', {
+      kind: 'level_clear',
+      refId: 'lvl_01_first_echo',
+      stars: 3,
+      noConflicts: true,
+      idempotencyKey: 'clr_nf_002',
+    });
+    expect(r1Repeat.data.granted).toBe(40);
+    expect(r1Repeat.data.walletBalance).toBe(205);
+
+    // Atomic cosmetic purchase: expensive fails 409, affordable deducts 120 -> 85 GC
+    const tooMuch = await call('POST', '/api/wallet/purchase', { itemId: 'skin_infinity' });
+    expect(tooMuch.status).toBe(409);
+    expect(tooMuch.data.code).toBe('INSUFFICIENT_FUNDS');
+
+    const buyOk = await call('POST', '/api/wallet/purchase', { itemId: 'skin_phantom', equip: true });
+    expect(buyOk.status).toBe(200);
+    expect(buyOk.data.walletBalance).toBe(85);
+    expect(buyOk.data.save.ownedCosmetics).toContain('skin_phantom');
+    expect(buyOk.data.save.equipped.skinId).toBe('skin_phantom');
+
+    // Tampered save sync cannot inflate coins or grant unowned cosmetics
+    const tampered = createDefaultSaveData();
+    tampered.glitchCoins = 999_999;
+    tampered.ownedCosmetics.push('skin_infinity');
+    tampered.xp = 640;
+    const synced = await call('PUT', '/api/sync/save', {
+      gameId: 'afterimage',
+      save: tampered,
+      baseRevision: 1,
+    });
+    expect(synced.data.merged).toBe(true);
+    expect(synced.data.walletBalance).toBe(85);
+    expect(synced.data.save.glitchCoins).toBe(85);
+    expect(synced.data.save.ownedCosmetics).toContain('skin_phantom');
+    expect(synced.data.save.ownedCosmetics).not.toContain('skin_infinity');
+
+    // Universal GlitchWorks wallet shared with separate future game
+    const otherGame = await call('PUT', '/api/sync/save', {
+      gameId: 'comet-dodge',
+      save: { highScore: 5500 },
+      baseRevision: 1,
+    });
+    expect(otherGame.data.walletBalance).toBe(85);
+
+    // Leaderboard never exposes email addresses
+    await call('POST', '/api/leaderboards/submit', {
+      id: 'nf_run_1',
+      levelId: 'lvl_01_first_echo',
+      levelName: 'First Echo',
+      mode: 'campaign',
+      timelinesUsed: 2,
+      timeSeconds: 14.25,
+      stars: 3,
+      noConflicts: true,
+    });
+    const lb = await call('GET', '/api/leaderboards/global?gameId=afterimage');
+    expect(lb.data.entries.length).toBe(1);
+    expect(lb.data.entries[0].displayName).toBe('AlphaEcho');
+    expect(JSON.stringify(lb.data.entries)).not.toContain('alpha@glitchworks.app');
+    expect(lb.data.entries[0].isCurrentUser).toBe(true);
+
+    // Ledger excludes internal 0-delta lock rows
+    const ledger = await call('GET', '/api/wallet/ledger');
+    expect(ledger.data.transactions.every((t: { delta: number }) => t.delta !== 0)).toBe(true);
+
+    // Guest migration caps tampered coins and blocks re-importing
+    const guest = createDefaultSaveData();
+    guest.glitchCoins = 250_000;
+    guest.unlockedAchievements.first_echo = Date.now(); // +40 GC eligible
+    const mig1 = await call('POST', '/api/sync/migrate-guest', {
+      gameId: 'afterimage',
+      guestSave: guest,
+      migrationKey: 'gm_netlify_test_001',
+    });
+    expect(mig1.data.alreadyMigrated).toBe(false);
+    expect(mig1.data.coinsGranted).toBe(40);
+    expect(mig1.data.walletBalance).toBe(125);
+
+    const mig2 = await call('POST', '/api/sync/migrate-guest', {
+      gameId: 'afterimage',
+      guestSave: guest,
+      migrationKey: 'gm_netlify_test_001',
+    });
+    expect(mig2.data.alreadyMigrated).toBe(true);
+    expect(mig2.data.coinsGranted).toBe(0);
   });
 
   it('handles genuine email/password registration, validation, duplicate rejection, HttpOnly cookie sessions, and sign-out revocation', async () => {
@@ -775,11 +1223,20 @@ describe('GlitchWorks Account, Cross-Device Cloud Sync, Wallet Security & Global
       expect(modal?.textContent).toContain(
         'Sign in to access your progress, scores and GlitchCoins from any device.'
       );
-      expect(modal?.textContent).toContain('Continue with Google');
+      // Prioritizes email auth cleanly when Google OAuth is not enabled
+      expect(modal?.textContent).not.toContain('Continue with Google');
       expect(modal?.textContent).toContain('Sign in with email');
       expect(modal?.textContent).toContain('Create account');
       expect(modal?.textContent).toContain('Forgot password?');
       expect(modal?.textContent).toContain('Continue as guest');
+
+      // Enabling Google provider in Netlify Identity immediately activates Google Sign-In button
+      act(() => {
+        useAccountStore.setState((prev) => ({
+          config: { ...prev.config, provider: 'netlify', available: true, googleOAuthEnabled: true },
+        }));
+      });
+      expect(modal?.textContent).toContain('Continue with Google');
 
       // Continue as guest closes modal cleanly
       act(() => {
