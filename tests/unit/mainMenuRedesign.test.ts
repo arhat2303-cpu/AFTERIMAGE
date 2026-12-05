@@ -66,8 +66,8 @@ describe('AFTERIMAGE — Premium Main Menu Redesign & GlitchWorks Branding', () 
     expect(container.textContent).toContain('TEMPORAL DIVISION');
     expect(container.textContent).toContain('LOOP STABLE');
 
-    const status = container.querySelector('[data-testid="menu-player-status"]');
-    expect(status?.textContent?.trim()).toBe('GUEST PLAYER');
+    const signInBtn = container.querySelector('[data-testid="btn-sign-in"]');
+    expect(signInBtn?.textContent?.trim()).toBe('SIGN IN');
 
     expect(container.textContent).toContain('GLITCHWORKS PRESENTS');
     const h1 = container.querySelector('h1');

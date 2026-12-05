@@ -8,12 +8,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { PlayerAvatar, SyncStatusBadge } from '@/components/SyncStatusBadge';
 import type {
   GraphicsPreset,
   KeyBindings,
   MouseDragMode,
   PointerLockMode,
 } from '@/game/core/types';
+import { useAccountStore } from '@/state/useAccountStore';
 import { useAppStore } from '@/state/useAppStore';
 import {
   DEFAULT_CAMERA_SETTINGS,
@@ -50,6 +52,13 @@ export function SettingsScreen() {
   const replayCinematic = useAppStore((s) => s.replayCinematic);
   const setScreen = useAppStore((s) => s.setScreen);
   const pushToast = useAppStore((s) => s.pushToast);
+
+  const accountUser = useAccountStore((s) => s.user);
+  const syncStatus = useAccountStore((s) => s.syncStatus);
+  const pendingCount = useAccountStore((s) => s.pendingCount);
+  const openAuthModal = useAccountStore((s) => s.openAuthModal);
+  const openProfileModal = useAccountStore((s) => s.openProfileModal);
+  const syncNow = useAccountStore((s) => s.syncNow);
 
   const [listeningKey, setListeningKey] = useState<keyof KeyBindings | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -142,6 +151,64 @@ export function SettingsScreen() {
 
       <div className="subscreen-body">
         <div className="content-max" style={{ maxWidth: 820, display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {/* GlitchWorks Account & Cloud Sync */}
+          <section className="glass-panel" style={{ padding: 20 }} data-testid="settings-account-section">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                {accountUser ? (
+                  <PlayerAvatar
+                    displayName={accountUser.displayName}
+                    avatarUrl={accountUser.avatarUrl}
+                    avatarColor={accountUser.avatarColor}
+                    size={38}
+                  />
+                ) : (
+                  <span className="gw-badge" aria-hidden="true">GW</span>
+                )}
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '0.98rem', color: 'var(--cyan-electric)' }}>
+                    {accountUser ? accountUser.displayName : 'GlitchWorks Account'}
+                  </h2>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                    {accountUser
+                      ? `${accountUser.email} · ${accountUser.walletBalance.toLocaleString()} GC universal wallet`
+                      : 'Sign in to sync your chambers, cosmetics, scores, and GlitchCoins across devices.'}
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <SyncStatusBadge status={syncStatus} pendingCount={pendingCount} compact />
+                {accountUser ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={() => void syncNow()}
+                      disabled={syncStatus === 'syncing' || syncStatus === 'offline'}
+                    >
+                      Sync Now
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-xs"
+                      onClick={openProfileModal}
+                    >
+                      Manage Account
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    onClick={() => openAuthModal('signin')}
+                  >
+                    Sign In
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
           {/* Graphics & Performance */}
           <section className="glass-panel" style={{ padding: 20 }}>
             <h2 style={{ margin: '0 0 8px', fontSize: '1rem', color: 'var(--cyan)' }}>

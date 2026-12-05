@@ -75,7 +75,7 @@ test.describe('AFTERIMAGE End-to-End Smoke & Core Flows', () => {
 
     await page.goto('/');
     await expect(page.getByText('LOOP STABLE')).toBeVisible();
-    await expect(page.getByTestId('menu-player-status')).toHaveText('GUEST PLAYER');
+    await expect(page.getByTestId('btn-sign-in')).toHaveText('SIGN IN');
     await expect(page.getByTestId('menu-stats-row')).toContainText('0/20 CHAMBERS');
 
     const cardDestinations: Array<[string, string]> = [

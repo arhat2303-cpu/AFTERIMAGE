@@ -17,8 +17,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { MenuBackground3D } from '@/components/MenuBackground3D';
+import { getSyncStatusMeta, PlayerAvatar } from '@/components/SyncStatusBadge';
 import { getRankForXp } from '@/data/cosmetics';
 import { CAMPAIGN_LEVELS } from '@/game/levels/campaignLevels';
+import { useAccountStore } from '@/state/useAccountStore';
 import { useAppStore } from '@/state/useAppStore';
 
 const LAUNCH_DELAY_MS = 420;
@@ -37,6 +39,11 @@ export function MainMenuScreen() {
   const savedReplays = useAppStore((s) => s.savedReplays);
   const openReplay = useAppStore((s) => s.openReplay);
   const toggleMute = useAppStore((s) => s.toggleMute);
+
+  const accountUser = useAccountStore((s) => s.user);
+  const syncStatus = useAccountStore((s) => s.syncStatus);
+  const openAuthModal = useAccountStore((s) => s.openAuthModal);
+  const openProfileModal = useAccountStore((s) => s.openProfileModal);
 
   const [launching, setLaunching] = useState(false);
   const launchTimerRef = useRef<number | null>(null);
@@ -111,13 +118,37 @@ export function MainMenuScreen() {
               <span className="status-dot" aria-hidden="true" />
               <span>LOOP STABLE</span>
             </div>
-            <div
-              className="status-pill status-pill--player"
-              title="Progress, cosmetics, and local bests are saved directly in this browser"
-              data-testid="menu-player-status"
-            >
-              GUEST PLAYER
-            </div>
+            {accountUser ? (
+              <button
+                type="button"
+                className="status-pill status-pill--account"
+                onClick={openProfileModal}
+                title={`${accountUser.displayName} · ${getSyncStatusMeta(syncStatus).label}`}
+                data-testid="btn-profile-chip"
+              >
+                <PlayerAvatar
+                  displayName={accountUser.displayName}
+                  avatarUrl={accountUser.avatarUrl}
+                  avatarColor={accountUser.avatarColor}
+                  size={20}
+                />
+                <span className="status-account-name">{accountUser.displayName}</span>
+                <span
+                  className={`status-sync-dot status-sync-dot--${syncStatus}`}
+                  aria-label={getSyncStatusMeta(syncStatus).label}
+                />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="status-pill status-pill--signin"
+                onClick={() => openAuthModal('signin')}
+                title="Sign in to sync your progress, scores, and GlitchCoins across devices"
+                data-testid="btn-sign-in"
+              >
+                SIGN IN
+              </button>
+            )}
             <button
               type="button"
               className="status-pill status-pill--icon"
@@ -191,7 +222,9 @@ export function MainMenuScreen() {
             <span className="menu-stat-sep" aria-hidden="true">
               /
             </span>
-            <span className="menu-stat-coins">{save.glitchCoins} GC</span>
+            <span className="menu-stat-coins">
+              {(accountUser ? accountUser.walletBalance : save.glitchCoins).toLocaleString()} GC
+            </span>
           </div>
         </main>
 
@@ -223,7 +256,7 @@ export function MainMenuScreen() {
                 <Trophy size={16} strokeWidth={1.75} />
               </span>
               <span className="menu-card-title">LEADERBOARD</span>
-              <span className="menu-card-sub">Local bests &amp; rankings</span>
+              <span className="menu-card-sub">Global &amp; local rankings</span>
             </button>
 
             <button

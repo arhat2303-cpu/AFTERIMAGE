@@ -24,6 +24,7 @@ import {
   createMenuShowcaseTimelines,
 } from '@/game/levels/specialLevels';
 import { soundEngine } from '@/game/audio/soundEngine';
+import { getCloudSyncHooks } from '@/services/syncBridge';
 import {
   deleteCustomLevelFromDb,
   deleteReplayFromDb,
@@ -213,6 +214,17 @@ export const useAppStore = create<AppStore>((set, get) => {
     const { nextSave, newlyUnlocked } = evaluateAchievements(mutated, ctx);
     persistSaveToStorage(nextSave);
     set({ save: nextSave });
+    const hooks = getCloudSyncHooks();
+    if (hooks?.isSignedIn()) {
+      for (const ach of newlyUnlocked) {
+        hooks.onRewardEarned({
+          kind: 'achievement',
+          refId: ach.id,
+          idempotencyKey: `ach_${ach.id}`,
+        });
+      }
+      hooks.onSaveChanged(nextSave);
+    }
     for (const ach of newlyUnlocked) {
       pushAchToast(ach);
     }
@@ -369,9 +381,10 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     completeCinematic: () => {
       const { save } = get();
-      const next = { ...save, seenCinematic: true };
+      const next = { ...save, seenCinematic: true, updatedAt: Date.now() };
       persistSaveToStorage(next);
       set({ save: next, screen: 'play' });
+      getCloudSyncHooks()?.onSaveChanged(next);
     },
 
     replayCinematic: () => {
@@ -404,6 +417,12 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     buyCosmetic: (id) => {
+      const hooks = getCloudSyncHooks();
+      if (hooks?.isSignedIn()) {
+        // Server-controlled GlitchCoin transaction protects balance integrity across devices
+        void hooks.onPurchaseCosmetic(id);
+        return true;
+      }
       const res = purchaseCosmeticTransaction(get().save, id);
       if (!res.ok) {
         if (res.reason === 'INSUFFICIENT_FUNDS') {
@@ -429,9 +448,10 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     equipCosmetic: (id) => {
       soundEngine.playUiClick();
-      const next = equipCosmeticItem(get().save, id);
+      const next = { ...equipCosmeticItem(get().save, id), updatedAt: Date.now() };
       persistSaveToStorage(next);
       set({ save: next });
+      getCloudSyncHooks()?.onSaveChanged(next);
     },
 
     importFullSave: (save, settings) => {
@@ -474,6 +494,11 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (term) {
         const cur = get().save;
         if (!cur.stats.terminalsDiscovered.includes(term.id)) {
+          getCloudSyncHooks()?.onRewardEarned({
+            kind: 'terminal',
+            refId: term.id,
+            idempotencyKey: `term_${term.id}`,
+          });
           applySaveAndAchievements({
             ...cur,
             glitchCoins: cur.glitchCoins + 25,
@@ -575,6 +600,16 @@ export const useAppStore = create<AppStore>((set, get) => {
       const tierUp = tier > cur.stats.bestInfiniteTier;
       const coins = tierUp ? 50 : 0;
       const xp = tierUp ? 80 : 0;
+      if (tierUp) {
+        for (let t = cur.stats.bestInfiniteTier + 1; t <= tier; t++) {
+          getCloudSyncHooks()?.onRewardEarned({
+            kind: 'infinite_tier',
+            refId: `tier_${t}`,
+            tier: t,
+            idempotencyKey: `inf_tier_${t}`,
+          });
+        }
+      }
       applySaveAndAchievements({
         ...cur,
         glitchCoins: cur.glitchCoins + coins,
@@ -713,6 +748,19 @@ export const useAppStore = create<AppStore>((set, get) => {
           paradoxCleared,
         },
       };
+
+      // Queue server-verified reward & online global leaderboard submission BEFORE save sync
+      const syncHooks = getCloudSyncHooks();
+      if (syncHooks?.isSignedIn()) {
+        syncHooks.onRewardEarned({
+          kind: 'level_clear',
+          refId: level.id,
+          idempotencyKey: `clear_${lbEntry.id}`,
+          stars,
+          noConflicts: conflicts === 0,
+        });
+        syncHooks.onLeaderboardRecorded(lbEntry);
+      }
 
       applySaveAndAchievements(nextSave, {
         activeAfterimages: timelinesUsed,

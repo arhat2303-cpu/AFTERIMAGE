@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { ArrowLeft, Check, Coins, Lock } from 'lucide-react';
 import { CharacterPreview3D } from '@/components/CharacterPreview3D';
+import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import {
   COSMETIC_ITEMS,
   getCosmeticById,
   type CosmeticCategory,
 } from '@/data/cosmetics';
+import { useAccountStore } from '@/state/useAccountStore';
 import { useAppStore } from '@/state/useAppStore';
 
 const TABS: Array<{ id: CosmeticCategory; label: string }> = [
@@ -24,6 +26,8 @@ export function CollectionScreen() {
   const setScreen = useAppStore((s) => s.setScreen);
   const buyCosmetic = useAppStore((s) => s.buyCosmetic);
   const equipCosmetic = useAppStore((s) => s.equipCosmetic);
+  const accountUser = useAccountStore((s) => s.user);
+  const syncStatus = useAccountStore((s) => s.syncStatus);
 
   const [previewSkinId, setPreviewSkinId] = useState(save.equipped.skinId);
   const [previewGhostColor, setPreviewGhostColor] = useState(
@@ -47,8 +51,11 @@ export function CollectionScreen() {
             </div>
           </div>
         </div>
-        <div className="coin-badge mono">
-          <Coins size={15} /> {save.glitchCoins}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {accountUser && <SyncStatusBadge status={syncStatus} compact />}
+          <div className="coin-badge mono">
+            <Coins size={15} /> {(accountUser ? accountUser.walletBalance : save.glitchCoins).toLocaleString()}
+          </div>
         </div>
       </header>
 

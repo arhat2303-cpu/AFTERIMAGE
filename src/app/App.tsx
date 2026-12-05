@@ -1,4 +1,7 @@
 import { useEffect } from 'react';
+import { AuthModal } from '@/components/AuthModal';
+import { GuestMigrationModal } from '@/components/GuestMigrationModal';
+import { ProfileModal } from '@/components/ProfileModal';
 import { ToastLayer } from '@/components/ToastLayer';
 import { soundEngine } from '@/game/audio/soundEngine';
 import { decodeLevelShareCode, extractLevelCodeFromInput } from '@/game/levels/shareCode';
@@ -14,6 +17,7 @@ import { ModesScreen } from '@/screens/ModesScreen';
 import { OpeningCinematicScreen } from '@/screens/OpeningCinematicScreen';
 import { ReplayTheatreScreen } from '@/screens/ReplayTheatreScreen';
 import { SettingsScreen } from '@/screens/SettingsScreen';
+import { useAccountStore } from '@/state/useAccountStore';
 import { useAppStore } from '@/state/useAppStore';
 
 export function App() {
@@ -23,6 +27,7 @@ export function App() {
 
   useEffect(() => {
     void hydrateAsync();
+    void useAccountStore.getState().initialize();
 
     // Open shared custom level from #level=AI1_... URL hash (strictly schema-validated, zero code execution)
     const checkHashLevel = async () => {
@@ -65,6 +70,7 @@ export function App() {
       window.removeEventListener('pointerdown', unlockOnce);
       window.removeEventListener('keydown', unlockOnce);
       document.removeEventListener('gesturestart', preventGesture);
+      useAccountStore.getState().cleanupListeners();
     };
   }, [hydrateAsync]);
 
@@ -82,6 +88,9 @@ export function App() {
       {screen === 'leaderboards' && <LeaderboardsScreen />}
       {screen === 'guide' && <FieldGuideScreen />}
       {screen === 'settings' && <SettingsScreen />}
+      <AuthModal />
+      <ProfileModal />
+      <GuestMigrationModal />
       <ToastLayer />
     </div>
   );
