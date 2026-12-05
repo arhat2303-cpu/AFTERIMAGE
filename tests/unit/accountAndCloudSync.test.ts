@@ -14,6 +14,7 @@ import { COSMETIC_ITEMS } from '@/data/cosmetics';
 import { CAMPAIGN_LEVELS } from '@/game/levels/campaignLevels';
 import { LeaderboardsScreen } from '@/screens/LeaderboardsScreen';
 import { MainMenuScreen } from '@/screens/MainMenuScreen';
+import { resolveSupabaseConfig } from '@/services/glitchworksClient';
 import type { SyncStatus } from '@/services/glitchworksTypes';
 import {
   buildStableMigrationKey,
@@ -120,24 +121,84 @@ describe('GlitchWorks Account, Cross-Device Cloud Sync, Wallet Security & Global
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('keeps 100% price and reward parity across client data, Node API catalog, and Supabase SQL migration', () => {
+  it('keeps 100% price and reward parity across client data, Node API catalog, supabase/setup.sql, and migrations — with explicit Data API grants & RLS', () => {
     const repoRoot = path.resolve(__dirname, '../..');
-    const sql = fs.readFileSync(
+    const setupSql = fs.readFileSync(path.join(repoRoot, 'supabase/setup.sql'), 'utf8');
+    const migrationSql = fs.readFileSync(
       path.join(repoRoot, 'supabase/migrations/001_glitchworks_accounts.sql'),
       'utf8'
     );
+    expect(setupSql).toBe(migrationSql);
 
     expect(Object.keys(COSMETIC_PRICES).length).toBe(COSMETIC_ITEMS.length);
     for (const item of COSMETIC_ITEMS) {
       expect(COSMETIC_PRICES[item.id]).toBe(item.price);
-      expect(sql).toContain(`'${item.id}', ${item.price}`);
+      expect(setupSql).toContain(`'${item.id}', ${item.price}`);
     }
 
     expect(Object.keys(ACHIEVEMENT_REWARDS).length).toBe(ACHIEVEMENTS.length);
     for (const ach of ACHIEVEMENTS) {
       expect(ACHIEVEMENT_REWARDS[ach.id]).toEqual({ coins: ach.coins, xp: ach.xp });
-      expect(sql).toContain(`'${ach.id}', ${ach.coins}, ${ach.xp}`);
+      expect(setupSql).toContain(`'${ach.id}', ${ach.coins}, ${ach.xp}`);
     }
+
+    // Verify disabled-auto-API-access explicit grants, RLS on all 8 tables, built-in sha256, & zero secret leaks
+    for (const tbl of [
+      'gw_games',
+      'gw_profiles',
+      'gw_wallet_ledger',
+      'gw_game_saves',
+      'gw_guest_migrations',
+      'gw_cosmetic_catalog',
+      'gw_achievement_catalog',
+      'gw_leaderboard_entries',
+    ]) {
+      expect(setupSql).toContain(`alter table public.${tbl} enable row level security;`);
+    }
+    expect(setupSql).toContain('grant usage on schema public to anon, authenticated;');
+    expect(setupSql).toContain('revoke all on table');
+    expect(setupSql).toContain('grant select on table');
+    expect(setupSql).toContain('pg_catalog.sha256(');
+    expect(setupSql).not.toMatch(/\bencode\(\s*digest\(/);
+    expect(setupSql).toContain("notify pgrst, 'reload schema';");
+    for (const fn of [
+      'gw_ensure_profile(text)',
+      'gw_update_profile(text, text, text)',
+      'gw_claim_reward(text, text, text, text, integer, boolean, integer)',
+      'gw_purchase_cosmetic(text, text, boolean)',
+      'gw_sync_game_save(text, jsonb, integer)',
+      'gw_migrate_guest_progress(text, text, jsonb, jsonb)',
+      'gw_submit_leaderboard_score(text, text, text, text, text, integer, numeric, integer, boolean, integer, text, bigint)',
+      'gw_get_global_leaderboard(text, text, text, text, integer)',
+    ]) {
+      expect(setupSql).toContain(`grant execute on function public.${fn}`);
+    }
+
+    // Verify Netlify environment variable resolution prioritizes VITE_SUPABASE_PUBLISHABLE_KEY
+    expect(
+      resolveSupabaseConfig({
+        VITE_SUPABASE_URL: 'https://demo.supabase.co',
+        VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_abc123',
+        VITE_SUPABASE_ANON_KEY: 'legacy_anon_xyz',
+      })
+    ).toEqual({ url: 'https://demo.supabase.co', key: 'sb_publishable_abc123' });
+
+    expect(
+      resolveSupabaseConfig({
+        VITE_SUPABASE_URL: 'https://demo.supabase.co',
+        VITE_SUPABASE_ANON_KEY: 'legacy_anon_xyz',
+      })
+    ).toEqual({ url: 'https://demo.supabase.co', key: 'legacy_anon_xyz' });
+
+    expect(
+      resolveSupabaseConfig({
+        VITE_SUPABASE_URL: 'not-a-url',
+        VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_abc123',
+      })
+    ).toBeNull();
+
+    // Ensure no direct INSERT/UPDATE/DELETE grants were accidentally given to client roles
+    expect(setupSql).not.toMatch(/\bgrant\s+(insert|update|delete|all)\b/i);
   });
 
   it('handles genuine email/password registration, validation, duplicate rejection, HttpOnly cookie sessions, and sign-out revocation', async () => {

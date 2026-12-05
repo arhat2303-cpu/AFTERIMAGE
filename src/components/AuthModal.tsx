@@ -218,8 +218,9 @@ export function AuthModal() {
             <div>
               <strong>Cloud service not connected on this host yet.</strong> Add your free Supabase
               project credentials (<code>VITE_SUPABASE_URL</code> &amp;{' '}
-              <code>VITE_SUPABASE_ANON_KEY</code>) to Netlify or run <code>npm run server</code>{' '}
-              locally. Guest gameplay &amp; local saves remain fully available.
+              <code>VITE_SUPABASE_PUBLISHABLE_KEY</code>) to Netlify or run{' '}
+              <code>npm run server</code> locally. Guest gameplay &amp; local saves remain fully
+              available.
             </div>
           </div>
         )}

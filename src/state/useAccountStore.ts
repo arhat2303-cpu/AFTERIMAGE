@@ -4,16 +4,19 @@ import { soundEngine } from '@/game/audio/soundEngine';
 import type { LocalLeaderboardEntry, SaveData } from '@/game/core/types';
 import {
   backupGuestSave,
+  clearLastActiveUserId,
   enqueuePendingSyncOp,
   getCloudProvider,
   isBrowserOnline,
   isMigrationKeyHandled,
   loadAccountCache,
   loadGuestBackup,
+  loadLastActiveUserId,
   loadPendingSyncQueue,
   markMigrationKeyHandled,
   persistPendingSyncQueue,
   saveAccountCache,
+  setLastActiveUserId,
 } from '@/services/glitchworksClient';
 import {
   GLITCHWORKS_GAME_ID,
@@ -162,33 +165,87 @@ function parseAuthUrlParams(): {
   recoveryFlag: boolean;
   authSuccess: boolean;
   authError: string | null;
+  authErrorRaw: string | null;
+  hadOAuthCode: boolean;
 } {
   if (typeof window === 'undefined') {
-    return { resetToken: null, recoveryFlag: false, authSuccess: false, authError: null };
+    return {
+      resetToken: null,
+      recoveryFlag: false,
+      authSuccess: false,
+      authError: null,
+      authErrorRaw: null,
+      hadOAuthCode: false,
+    };
   }
   const url = new URL(window.location.href);
+  const hashParams = new URLSearchParams(url.hash.startsWith('#') ? url.hash.slice(1) : '');
   const resetToken = url.searchParams.get('gw_reset');
-  const recoveryFlag = url.searchParams.get('gw_recovery') === '1';
+  const recoveryFlag =
+    url.searchParams.get('gw_recovery') === '1' || hashParams.get('type') === 'recovery';
   const authSuccess = url.searchParams.get('gw_auth') === 'success';
-  const authError = url.searchParams.get('gw_auth_error');
+  const authError = url.searchParams.get('gw_auth_error') || url.searchParams.get('error') || hashParams.get('error');
+  const authErrorRaw =
+    url.searchParams.get('error_description') || hashParams.get('error_description');
+  const hadOAuthCode = Boolean(url.searchParams.get('code'));
 
-  if (resetToken || recoveryFlag || authSuccess || authError) {
+  // Strip our custom markers & OAuth error params immediately, but preserve ?code=
+  // and Supabase recovery hash fragments until Supabase JS exchanges them.
+  const shouldCleanSearch = Boolean(
+    resetToken ||
+      url.searchParams.get('gw_recovery') ||
+      authSuccess ||
+      url.searchParams.get('gw_auth_error') ||
+      url.searchParams.get('error') ||
+      url.searchParams.get('error_description')
+  );
+  const shouldCleanHash = Boolean(hashParams.get('error') || hashParams.get('error_description'));
+
+  if (shouldCleanSearch || shouldCleanHash) {
     url.searchParams.delete('gw_reset');
     url.searchParams.delete('gw_recovery');
     url.searchParams.delete('gw_auth');
     url.searchParams.delete('gw_auth_error');
+    url.searchParams.delete('error');
+    url.searchParams.delete('error_description');
+    url.searchParams.delete('error_code');
+    if (shouldCleanHash) {
+      url.hash = '';
+    }
     try {
       window.history.replaceState(null, '', url.pathname + url.search + url.hash);
     } catch {
       // ignore inside restricted frames
     }
   }
-  return { resetToken, recoveryFlag, authSuccess, authError };
+  return { resetToken, recoveryFlag, authSuccess, authError, authErrorRaw, hadOAuthCode };
 }
 
-function friendlyOAuthError(code: string): string {
+function cleanAuthCallbackUrl(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    let dirty = false;
+    if (url.searchParams.has('code')) {
+      url.searchParams.delete('code');
+      dirty = true;
+    }
+    if (url.pathname === '/auth/callback') {
+      url.pathname = '/';
+      dirty = true;
+    }
+    if (dirty) {
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
+  } catch {
+    // ignore inside restricted frames
+  }
+}
+
+function friendlyOAuthError(code: string, rawDescription?: string | null): string {
   switch (code) {
     case 'google_cancelled':
+    case 'access_denied':
       return 'Google sign-in was cancelled.';
     case 'google_not_configured':
       return 'Google OAuth is not configured on this server yet.';
@@ -197,7 +254,11 @@ function friendlyOAuthError(code: string): string {
     case 'unverified_google_email':
       return 'Your Google account email must be verified to sign in.';
     default:
-      return 'Unable to complete Google sign-in. Please try again.';
+      if (rawDescription) {
+        const cleaned = rawDescription.replace(/\+/g, ' ').trim();
+        if (cleaned.length > 0 && cleaned.length < 180) return cleaned;
+      }
+      return 'Unable to complete sign-in. Please try again.';
   }
 }
 
@@ -226,16 +287,17 @@ export const useAccountStore = create<AccountStore>((set, get) => {
     const cloudSave = sanitizeSaveData({ ...payload.save, glitchCoins: user.walletBalance });
     const revision = Math.max(1, payload.revision || 1);
 
-    // Preserve pre-login local guest progress safely BEFORE replacing useAppStore.save
+    // Preserve pre-login local guest progress safely BEFORE replacing useAppStore.save.
+    // Only treat afterimage_save_v1 as guest data if no account was active on the prior load,
+    // so reloading a signed-in tab never overwrites the real guest backup with account data.
     let guestCandidate: SaveData | null = loadGuestBackup();
-    if (!wasAlreadySignedIn) {
+    const prevActiveUserId = loadLastActiveUserId();
+    if (!wasAlreadySignedIn && prevActiveUserId === null) {
       const currentLocal = useAppStore.getState().save;
-      // Only update guest backup if we didn't already have one OR current local holds guest progress
       if (!guestCandidate && hasMeaningfulGuestProgress(currentLocal)) {
         backupGuestSave(currentLocal);
         guestCandidate = currentLocal;
       } else if (guestCandidate && hasMeaningfulGuestProgress(currentLocal)) {
-        // Keep the fuller local guest copy safely preserved
         const mergedGuest = mergeSaveData(guestCandidate, currentLocal, {
           allowIncomingCosmetics: true,
         });
@@ -243,6 +305,7 @@ export const useAccountStore = create<AccountStore>((set, get) => {
         guestCandidate = mergedGuest;
       }
     }
+    setLastActiveUserId(user.id);
 
     // Also merge any locally cached offline progress belonging specifically to THIS user
     const accountCache = loadAccountCache(user.id);
@@ -332,12 +395,15 @@ export const useAccountStore = create<AccountStore>((set, get) => {
       if (get().initializing) return;
       set({ initializing: true });
 
-      const { resetToken, recoveryFlag, authSuccess, authError } = parseAuthUrlParams();
+      const { resetToken, recoveryFlag, authSuccess, authError, authErrorRaw, hadOAuthCode } =
+        parseAuthUrlParams();
       if (authError) {
+        const msg = friendlyOAuthError(authError, authErrorRaw);
+        set({ authNotice: msg });
         useAppStore.getState().pushToast({
           kind: 'warning',
           title: 'Sign-In Issue',
-          subtitle: friendlyOAuthError(authError),
+          subtitle: msg,
         });
       }
       if (resetToken || recoveryFlag) {
@@ -391,6 +457,7 @@ export const useAccountStore = create<AccountStore>((set, get) => {
           if (event === 'PASSWORD_RECOVERY') {
             set({ authModalOpen: true, authModalTab: 'recovery' });
           } else if (event === 'SIGNED_OUT' && get().user) {
+            clearLastActiveUserId();
             const guestBackup = loadGuestBackup() ?? createDefaultSaveData();
             persistSaveToStorage(guestBackup);
             useAppStore.setState({ save: guestBackup });
@@ -439,21 +506,33 @@ export const useAccountStore = create<AccountStore>((set, get) => {
         }
 
         const session = await provider.getSession(GLITCHWORKS_GAME_ID);
+        if (hadOAuthCode) cleanAuthCallbackUrl();
         if (session.authenticated && session.user) {
           applyAuthenticatedSession(session, false, true);
-          if (authSuccess) {
+          if (authSuccess || hadOAuthCode) {
             useAppStore.getState().pushToast({
               kind: 'info',
               title: `Welcome, ${session.user.displayName}`,
-              subtitle: 'Signed in with Google · Cloud Sync active.',
+              subtitle: 'Signed in · Cloud Sync active.',
             });
           }
         } else {
+          clearLastActiveUserId();
           set({ user: null, syncStatus: 'guest', cloudRevision: 0 });
         }
-      } catch {
+      } catch (err) {
+        const message = err instanceof Error ? err.message : null;
+        if (hadOAuthCode && message) {
+          set({ authNotice: message });
+          useAppStore.getState().pushToast({
+            kind: 'warning',
+            title: 'Cloud Sync Setup Notice',
+            subtitle: message,
+          });
+        }
         set({
           syncStatus: get().user ? (isBrowserOnline() ? 'failed' : 'offline') : 'guest',
+          syncError: message,
         });
       } finally {
         set({ initialized: true, initializing: false });
@@ -617,6 +696,7 @@ export const useAccountStore = create<AccountStore>((set, get) => {
       }
 
       // Restore preserved local guest save (never leak Account A's save into guest/Account B!)
+      clearLastActiveUserId();
       const restoredGuest = loadGuestBackup() ?? createDefaultSaveData();
       persistSaveToStorage(restoredGuest);
       useAppStore.setState({ save: restoredGuest });

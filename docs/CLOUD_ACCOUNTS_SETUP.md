@@ -1,38 +1,41 @@
-# GlitchWorks Account & Cloud Sync — Netlify Deployment Guide
+# GlitchWorks Account & Cloud Sync — Supabase + Netlify Setup Guide
 
-AFTERIMAGE includes a complete, production-ready **GlitchWorks Account & Cross-Device Cloud Sync** system designed to share a single account and universal GlitchCoin wallet across AFTERIMAGE and future GlitchWorks titles.
+AFTERIMAGE includes a production-ready **GlitchWorks Account & Cross-Device Cloud Sync** system designed to share one universal account and GlitchCoin wallet across AFTERIMAGE and future GlitchWorks titles.
 
-## Recommended Production Setup for Netlify (Free Tier — Supabase)
+## Production Setup (Supabase + Netlify Free Tier)
 
-Zero coding or manual table creation required:
+1. **Create a Supabase project** for GlitchWorks with Data API enabled, automatic API access for new tables disabled (least-privilege), and automatic Row Level Security enabled.
+2. **Run `supabase/setup.sql`**:
+   - Open **SQL Editor → New query** in Supabase.
+   - Paste the entire contents of `supabase/setup.sql` and click **Run**.
+   - The script is idempotent (safe to re-run) and creates all 8 `gw_*` tables, 33 cosmetic prices, 32 achievement rewards, auth triggers + backfill, server-side monotonic merge & atomic wallet RPCs, strict Row Level Security policies, explicit `GRANT`/`REVOKE` Data API access rules, and reloads the PostgREST schema cache.
+3. **Configure Authentication Redirect URLs** (**Authentication → URL Configuration**):
+   - **Site URL**: `https://afterimage-by-glitchworks.netlify.app`
+   - **Additional Redirect URLs**:
+     - `https://afterimage-by-glitchworks.netlify.app`
+     - `https://afterimage-by-glitchworks.netlify.app/`
+     - `https://afterimage-by-glitchworks.netlify.app/**`
+     - `https://afterimage-by-glitchworks.netlify.app/?gw_recovery=1`
+     - `http://localhost:5173` (optional, for local testing)
+     - `http://localhost:5173/**` (optional, for local testing)
+4. **Enable Providers** (**Authentication → Sign In / Providers**):
+   - **Email**: Enabled by default (supports sign-up, sign-in, and password recovery emails).
+   - **Google**: Toggle on and enter your Google OAuth 2.0 Web Client ID & Secret from Google Cloud Console. Add `https://<your-project-ref>.supabase.co/auth/v1/callback` as an Authorized redirect URI in Google Cloud Console.
+5. **Configure Netlify Environment Variables** (**Site configuration → Environment variables**):
+   - `VITE_SUPABASE_URL` — your Supabase Project URL (`https://<project-ref>.supabase.co`)
+   - `VITE_SUPABASE_PUBLISHABLE_KEY` — your Supabase publishable key (`sb_publishable_...`)
+   - *(Legacy `VITE_SUPABASE_ANON_KEY` is also accepted as a fallback if `VITE_SUPABASE_PUBLISHABLE_KEY` is unset. Never expose a `secret` / `service_role` key in `VITE_*` variables.)*
+   - Trigger a Netlify deploy after saving variables.
 
-1. **Create a free Supabase project** at [supabase.com](https://supabase.com) (free tier includes PostgreSQL, Auth, Google OAuth, and password reset emails).
-2. **Initialize the GlitchWorks database & server-controlled wallet functions**:
-   - Open **SQL Editor** in your Supabase project.
-   - Copy and run the entire contents of `supabase/migrations/001_glitchworks_accounts.sql`.
-3. **Configure Authentication Redirect URLs**:
-   - In Supabase **Authentication → URL Configuration**:
-     - Set **Site URL** to `https://afterimage-by-glitchworks.netlify.app`
-     - Add `https://afterimage-by-glitchworks.netlify.app/**` to **Redirect URLs**.
-4. **Enable Google Sign-In (optional, for "Continue with Google")**:
-   - In Supabase **Authentication → Providers → Google**, toggle Google on and enter your Google OAuth Client ID and Secret from Google Cloud Console (authorized redirect URI shown inside Supabase).
-5. **Connect Netlify**:
-   - In Netlify **Site configuration → Environment variables**, add:
-     - `VITE_SUPABASE_URL` — your Supabase Project URL
-     - `VITE_SUPABASE_ANON_KEY` — your Supabase anon/public key
-   - Trigger a redeploy on Netlify.
+## Local / Sandbox Development Server
 
-## Self-Hosted / Local Development Server
-
-During local development and inside Arena live preview, run:
+When Supabase environment variables are not set, AFTERIMAGE automatically targets `/api` (proxied to `server/index.mjs` on port `8787`):
 
 ```bash
-npm run server   # starts Node 22 + SQLite API on port 8787
-npm run dev      # starts Vite on port 5173 and proxies /api -> 127.0.0.1:8787
+npm run server   # Node 22 + SQLite API on 0.0.0.0:8787
+npm run dev      # Vite dev server on 0.0.0.0:5173
 ```
-
-Email/password registration, persistent `HttpOnly` cookie sessions, cross-device save sync, atomic GlitchCoin wallet transactions, guest migration, and global leaderboards work immediately with zero external accounts. Optionally set `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (for Google OAuth 2.0 + PKCE) and `RESEND_API_KEY` (for automated password recovery emails).
 
 ## Multi-Game Compatibility
 
-Future GlitchWorks titles can connect to the same Supabase project (or self-hosted GlitchWorks API) using their own `game_id` slug (e.g. `comet-dodge`). Players automatically share their profile (`gw_profiles`), login credentials, and universal GlitchCoin wallet (`gw_wallet_ledger`), while each game stores isolated versioned saves (`gw_game_saves`) and rankings (`gw_leaderboard_entries`).
+Future GlitchWorks titles can connect to the same Supabase project with their own `game_id` slug (e.g., `comet-dodge`). Players automatically share `gw_profiles`, authentication credentials, and `gw_wallet_ledger`, while `gw_game_saves`, `gw_guest_migrations`, and `gw_leaderboard_entries` stay isolated per `game_id`.

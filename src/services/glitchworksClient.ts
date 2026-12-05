@@ -7,6 +7,7 @@ import { SupabaseCloudProvider } from './supabaseProvider';
 export const GUEST_BACKUP_STORAGE_KEY = 'afterimage_guest_save_backup_v1';
 export const PENDING_SYNC_STORAGE_KEY = 'afterimage_pending_sync_v1';
 export const MIGRATED_KEYS_STORAGE_KEY = 'afterimage_migrated_keys_v1';
+export const ACTIVE_USER_STORAGE_KEY = 'afterimage_active_user_v1';
 
 type MetaEnv = Record<string, string | undefined>;
 
@@ -19,20 +20,34 @@ function readEnv(key: string): string {
   }
 }
 
+export function resolveSupabaseConfig(
+  envOverride?: MetaEnv
+): { url: string; key: string } | null {
+  const get = (k: string) =>
+    envOverride ? (envOverride[k] ?? '').trim() : readEnv(k);
+  const url = get('VITE_SUPABASE_URL');
+  // Prefer modern Supabase publishable key (sb_publishable_...), fallback to legacy anon key
+  const key = get('VITE_SUPABASE_PUBLISHABLE_KEY') || get('VITE_SUPABASE_ANON_KEY');
+  if (url && key && /^https?:\/\//i.test(url)) {
+    return { url, key };
+  }
+  return null;
+}
+
 let cachedProvider: CloudAccountProvider | null = null;
 
 /**
  * Selects the active GlitchWorks Account backend automatically:
- * 1. Supabase Auth + PostgreSQL when VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are configured
+ * 1. Supabase Auth + PostgreSQL when VITE_SUPABASE_URL and
+ *    VITE_SUPABASE_PUBLISHABLE_KEY (or legacy VITE_SUPABASE_ANON_KEY) are set
  *    (recommended free-tier setup for Netlify).
  * 2. Self-hosted GlitchWorks Account API server (`/api/...` or VITE_GLITCHWORKS_API_URL).
  */
 export function getCloudProvider(): CloudAccountProvider {
   if (cachedProvider) return cachedProvider;
-  const supaUrl = readEnv('VITE_SUPABASE_URL');
-  const supaKey = readEnv('VITE_SUPABASE_ANON_KEY');
-  if (supaUrl && supaKey && /^https?:\/\//i.test(supaUrl)) {
-    cachedProvider = new SupabaseCloudProvider(supaUrl, supaKey);
+  const supa = resolveSupabaseConfig();
+  if (supa) {
+    cachedProvider = new SupabaseCloudProvider(supa.url, supa.key);
     return cachedProvider;
   }
   const apiBase = readEnv('VITE_GLITCHWORKS_API_URL');
@@ -80,6 +95,37 @@ export function clearGuestBackup(): void {
   if (!ls) return;
   try {
     ls.removeItem(GUEST_BACKUP_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function setLastActiveUserId(userId: string): void {
+  const ls = safeStorage();
+  if (!ls) return;
+  try {
+    ls.setItem(ACTIVE_USER_STORAGE_KEY, userId);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLastActiveUserId(): string | null {
+  const ls = safeStorage();
+  if (!ls) return null;
+  try {
+    const val = ls.getItem(ACTIVE_USER_STORAGE_KEY);
+    return val && val.trim().length > 0 ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearLastActiveUserId(): void {
+  const ls = safeStorage();
+  if (!ls) return;
+  try {
+    ls.removeItem(ACTIVE_USER_STORAGE_KEY);
   } catch {
     // ignore
   }

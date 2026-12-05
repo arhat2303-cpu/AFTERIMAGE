@@ -48,16 +48,19 @@ function mapProfile(row: ProfileRow, authUser: User | null): GlitchWorksUser {
 
 /**
  * Production Supabase Auth + PostgreSQL provider for static Netlify deployments.
- * Activated automatically whenever VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are set.
- * All GlitchCoin mutations execute through atomic SECURITY DEFINER PostgreSQL RPCs.
+ * Activated automatically whenever VITE_SUPABASE_URL and
+ * VITE_SUPABASE_PUBLISHABLE_KEY (or legacy VITE_SUPABASE_ANON_KEY) are set.
+ * All GlitchCoin mutations execute through atomic SECURITY DEFINER PostgreSQL RPCs
+ * with explicit least-privilege Data API grants and Row Level Security.
  */
 export class SupabaseCloudProvider implements CloudAccountProvider {
   readonly kind = 'supabase' as const;
   private readonly client: SupabaseClient;
 
-  constructor(url: string, anonKey: string) {
-    this.client = createClient(url, anonKey, {
+  constructor(url: string, publishableKey: string) {
+    this.client = createClient(url, publishableKey, {
       auth: {
+        flowType: 'pkce',
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
@@ -81,24 +84,43 @@ export class SupabaseCloudProvider implements CloudAccountProvider {
     authUser: User,
     gameId = GLITCHWORKS_GAME_ID
   ): Promise<{ user: GlitchWorksUser; save: SaveData; revision: number; updatedAt: number }> {
-    const { data: profile, error: pErr } = await this.client
+    let { data: profile, error: pErr } = await this.client
       .from('gw_profiles')
-      .select('*')
+      .select('id, email, display_name, avatar_url, avatar_color, wallet_balance, created_at, updated_at')
       .eq('id', authUser.id)
-      .single<ProfileRow>();
-    if (pErr || !profile) {
-      throw new Error(
-        pErr?.message ||
-          'GlitchWorks database schema missing. Please run supabase/migrations/001_glitchworks_accounts.sql in your Supabase SQL Editor.'
-      );
+      .maybeSingle<ProfileRow>();
+
+    // Auto-bootstrap profile if user registered before supabase/setup.sql was run
+    if (!profile && !pErr) {
+      const ensured = await this.client.rpc('gw_ensure_profile', { p_game_id: gameId });
+      if (ensured.error || !ensured.data) {
+        throw new Error(
+          ensured.error?.message ||
+            'GlitchWorks database schema is not initialized yet. Please run supabase/setup.sql in your Supabase SQL Editor.'
+        );
+      }
+      profile = ensured.data as ProfileRow;
     }
 
-    const { data: saveRow } = await this.client
+    if (pErr || !profile) {
+      const raw = pErr?.message || '';
+      const hint =
+        /permission denied|does not exist|schema cache/i.test(raw)
+          ? ' Please execute supabase/setup.sql in your Supabase SQL Editor (includes explicit Data API grants & RLS policies).'
+          : '';
+      throw new Error((raw || 'Unable to load GlitchWorks profile.') + hint);
+    }
+
+    const { data: saveRow, error: sErr } = await this.client
       .from('gw_game_saves')
       .select('revision, save_data, updated_at')
       .eq('user_id', authUser.id)
       .eq('game_id', gameId)
       .maybeSingle<{ revision: number; save_data: unknown; updated_at: string }>();
+
+    if (sErr) {
+      throw new Error(sErr.message);
+    }
 
     const sanitized = sanitizeSaveData(
       saveRow?.save_data && Object.keys(saveRow.save_data as object).length > 0
@@ -140,7 +162,7 @@ export class SupabaseCloudProvider implements CloudAccountProvider {
       password: input.password,
       options: {
         data: { display_name: input.displayName.trim().slice(0, 32) },
-        emailRedirectTo: window.location.origin,
+        emailRedirectTo: `${window.location.origin}/`,
       },
     });
     if (error) throw new Error(error.message);
@@ -190,12 +212,15 @@ export class SupabaseCloudProvider implements CloudAccountProvider {
     const { error } = await this.client.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: window.location.origin,
+        redirectTo: `${window.location.origin}/`,
         queryParams: { prompt: 'select_account' },
       },
     });
     if (error) {
-      return { redirected: false, message: error.message };
+      const msg = /provider is not enabled|unsupported provider/i.test(error.message)
+        ? 'Google Sign-In is not enabled in Supabase yet. Enable Google under Authentication → Providers in your Supabase dashboard.'
+        : error.message;
+      return { redirected: false, message: msg };
     }
     return { redirected: true };
   }
@@ -247,8 +272,18 @@ export class SupabaseCloudProvider implements CloudAccountProvider {
     newPassword: string;
   }): Promise<{ message: string }> {
     const { data: userData } = await this.client.auth.getUser();
-    const email = userData.user?.email;
-    if (email && input.currentPassword) {
+    const authUser = userData.user;
+    const email = authUser?.email;
+    const providers = Array.isArray(authUser?.app_metadata?.providers)
+      ? (authUser.app_metadata.providers as string[])
+      : [];
+    const hasEmailProvider =
+      providers.includes('email') || authUser?.app_metadata?.provider === 'email';
+
+    if (hasEmailProvider && email) {
+      if (!input.currentPassword) {
+        throw new Error('Please enter your current password.');
+      }
       const verify = await this.client.auth.signInWithPassword({
         email,
         password: input.currentPassword,
@@ -269,6 +304,7 @@ export class SupabaseCloudProvider implements CloudAccountProvider {
         .from('gw_wallet_ledger')
         .select('id, game_id, delta, balance_after, reason, ref_id, created_at')
         .eq('user_id', userData.user.id)
+        .neq('delta', 0)
         .order('created_at', { ascending: false })
         .limit(limit),
     ]);
