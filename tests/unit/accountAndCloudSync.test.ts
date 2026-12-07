@@ -132,7 +132,7 @@ describe('GlitchWorks Account, Cross-Device Cloud Sync, Wallet Security & Global
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('keeps 100% price and reward parity across client data, Netlify Functions catalog, Node API catalog, and automatic Netlify Database migrations — with zero Supabase leftovers', () => {
+  it('keeps 100% price and reward parity across client data, Netlify Functions catalog, Node API catalog, and automatic Netlify Database migrations while preserving the existing Netlify backend', () => {
     const repoRoot = path.resolve(__dirname, '../..');
     const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     const netlifyToml = fs.readFileSync(path.join(repoRoot, 'netlify.toml'), 'utf8');
@@ -144,11 +144,11 @@ describe('GlitchWorks Account, Cross-Device Cloud Sync, Wallet Security & Global
       .map((dir) => fs.readFileSync(path.join(migrationsDir, dir, 'migration.sql'), 'utf8'))
       .join('\n');
 
-    // Official Netlify native packages installed; Supabase completely removed
+    // The existing Netlify stack remains installed alongside the isolated Supabase foundation
     expect(pkgJson.dependencies['@netlify/database']).toBeTruthy();
     expect(pkgJson.dependencies['@netlify/identity']).toBeTruthy();
     expect(pkgJson.dependencies['@netlify/functions']).toBeTruthy();
-    expect(pkgJson.dependencies['@supabase/supabase-js']).toBeUndefined();
+    expect(pkgJson.dependencies['@supabase/supabase-js']).toBeTruthy();
     expect(fs.existsSync(path.join(repoRoot, 'supabase'))).toBe(false);
     expect(fs.existsSync(path.join(repoRoot, 'src/services/supabaseProvider.ts'))).toBe(false);
 
@@ -204,7 +204,6 @@ describe('GlitchWorks Account, Cross-Device Cloud Sync, Wallet Security & Global
       const content = fs.readFileSync(file, 'utf8');
       expect(content).not.toMatch(/(?:from|import|require)\s*\(?\s*['"]@netlify\/database['"]/);
       expect(content).not.toContain('NETLIFY_DB_URL');
-      expect(content).not.toContain('VITE_SUPABASE_');
     }
 
     // Provider resolution defaults to native Netlify with zero required VITE_* env vars
