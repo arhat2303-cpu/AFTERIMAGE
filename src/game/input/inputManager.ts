@@ -57,12 +57,15 @@ export function applyStickDeadzone(value: number, deadzone = 0.16): number {
   return sign * ((Math.abs(value) - deadzone) / (1 - deadzone));
 }
 
-function detectInitialInputMode(): ActiveInputMode {
+export function detectInitialInputMode(): ActiveInputMode {
   if (typeof window === 'undefined') return 'mouse';
   const coarsePrimary = window.matchMedia?.('(pointer: coarse)').matches === true;
   const fineAvailable = window.matchMedia?.('(any-pointer: fine)').matches === true;
+  const hasTouchCap =
+    'ontouchstart' in window ||
+    (typeof navigator !== 'undefined' && (navigator.maxTouchPoints ?? 0) > 0);
   if (coarsePrimary && !fineAvailable) return 'touch';
-  if (coarsePrimary && 'ontouchstart' in window) return 'touch';
+  if (coarsePrimary && hasTouchCap) return 'touch';
   return 'mouse';
 }
 
@@ -90,6 +93,7 @@ export class InputManager {
   // Virtual touch controls state
   public touchMoveX = 0;
   public touchMoveZ = 0;
+  public touchFreeUp = 0;
   public touchSprint = false;
   public touchJumpHeld = false;
   public touchInteractHeld = false;
@@ -127,6 +131,8 @@ export class InputManager {
   private canvasTouchId: number | null = null;
   private lastTouchX = 0;
   private lastTouchY = 0;
+  private pinchTouchIds: [number, number] | null = null;
+  private lastPinchDist = 0;
   private ignoreHotkeys = false;
 
   // Dynamic input method detection (never permanently disables touch or mouse)
@@ -204,6 +210,13 @@ export class InputManager {
     this.dragging = false;
     this.dragButton = -1;
     this.canvasTouchId = null;
+    this.pinchTouchIds = null;
+    this.lastPinchDist = 0;
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
+    this.touchFreeUp = 0;
+    this.touchJumpHeld = false;
+    this.touchInteractHeld = false;
     this.wasPointerLocked = false;
     this.programmaticUnlock = false;
     this.mouseDx = 0;
@@ -379,10 +392,32 @@ export class InputManager {
     this.grabQueued = true;
   }
 
+  public setTouchMove(x: number, z: number): void {
+    let nx = Number.isFinite(x) ? clamp(x, -1, 1) : 0;
+    let nz = Number.isFinite(z) ? clamp(z, -1, 1) : 0;
+    const mag = Math.hypot(nx, nz);
+    if (mag > 1) {
+      nx /= mag;
+      nz /= mag;
+    }
+    this.touchMoveX = nx;
+    this.touchMoveZ = nz;
+  }
+
+  public setTouchFreeUp(up: number): void {
+    this.touchFreeUp = Number.isFinite(up) ? clamp(up, -1, 1) : 0;
+  }
+
   public addTouchLookDelta(dx: number, dy: number): void {
     this.setActiveInputMode('touch');
     this.touchDx += clamp(dx, -MAX_MOUSE_EVENT_DELTA, MAX_MOUSE_EVENT_DELTA);
     this.touchDy += clamp(dy, -MAX_MOUSE_EVENT_DELTA, MAX_MOUSE_EVENT_DELTA);
+  }
+
+  public addTouchZoomDelta(deltaY: number): void {
+    if (!Number.isFinite(deltaY) || deltaY === 0) return;
+    this.setActiveInputMode('touch');
+    this.wheelDy += clamp(deltaY, -320, 320);
   }
 
   public consumeLookDelta(): ConsumedLookDeltas {
@@ -414,6 +449,7 @@ export class InputManager {
     this.grabQueued = false;
     this.touchMoveX = 0;
     this.touchMoveZ = 0;
+    this.touchFreeUp = 0;
     this.touchJumpHeld = false;
     this.touchInteractHeld = false;
   }
@@ -561,15 +597,25 @@ export class InputManager {
 
   public getFreeCamMove(): { x: number; z: number; up: number } {
     const b = this.bindings;
-    const x =
+    let x =
       (this.keysHeld.has(b.right) || this.keysHeld.has('ArrowRight') ? 1 : 0) -
       (this.keysHeld.has(b.left) || this.keysHeld.has('ArrowLeft') ? 1 : 0) +
-      this.touchMoveX;
-    const z =
+      this.touchMoveX +
+      this.padMoveX;
+    let z =
       (this.keysHeld.has(b.forward) || this.keysHeld.has('ArrowUp') ? 1 : 0) -
       (this.keysHeld.has(b.backward) || this.keysHeld.has('ArrowDown') ? 1 : 0) +
-      this.touchMoveZ;
-    const up = (this.keysHeld.has('Space') ? 1 : 0) - (this.keysHeld.has('ShiftLeft') ? 1 : 0);
+      this.touchMoveZ +
+      this.padMoveZ;
+    const len = Math.hypot(x, z);
+    if (len > 1) {
+      x /= len;
+      z /= len;
+    }
+    const keyUp =
+      (this.keysHeld.has('Space') ? 1 : 0) -
+      (this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight') ? 1 : 0);
+    const up = clamp(keyUp + this.touchFreeUp, -1, 1);
     return { x, z, up };
   }
 
@@ -718,6 +764,14 @@ export class InputManager {
 
   private onBlur = (): void => {
     this.keysHeld.clear();
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
+    this.touchFreeUp = 0;
+    this.touchJumpHeld = false;
+    this.touchInteractHeld = false;
+    this.canvasTouchId = null;
+    this.pinchTouchIds = null;
+    this.lastPinchDist = 0;
     this.dragging = false;
     this.dragButton = -1;
     this.updateCursor();
@@ -840,8 +894,8 @@ export class InputManager {
   };
 
   /**
-   * Direct canvas touch drag ensures seamless first-swipe camera rotation on hybrid
-   * iPad/touch-laptop devices and blocks accidental page scrolling on the gameplay canvas.
+   * Direct canvas touch drag & two-finger pinch-to-zoom ensure seamless first-swipe
+   * camera control on hybrid iPad/touch-laptop devices and in Timeline Editor view.
    * Ignores touches handled by TouchControls overlay elements (`e.target !== this.element`).
    */
   private onCanvasTouchStart = (e: TouchEvent): void => {
@@ -849,6 +903,23 @@ export class InputManager {
     if (e.target !== this.element) return;
     if (!this.captureAllowed && !this.allowDragWhenUncapturable) return;
     e.preventDefault();
+
+    // Collect active touches whose target is directly on the 3D canvas
+    const canvasTouches: Touch[] = [];
+    for (let i = 0; i < e.touches.length; i++) {
+      const t = e.touches[i];
+      if (t.target === this.element) canvasTouches.push(t);
+    }
+
+    if (canvasTouches.length >= 2) {
+      const a = canvasTouches[0];
+      const b = canvasTouches[1];
+      this.pinchTouchIds = [a.identifier, b.identifier];
+      this.lastPinchDist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      this.canvasTouchId = null;
+      return;
+    }
+
     if (this.canvasTouchId !== null) return;
     const t = e.changedTouches[0];
     if (!t) return;
@@ -858,6 +929,27 @@ export class InputManager {
   };
 
   private onCanvasTouchMove = (e: TouchEvent): void => {
+    if (this.pinchTouchIds !== null) {
+      const [idA, idB] = this.pinchTouchIds;
+      let a: Touch | null = null;
+      let b: Touch | null = null;
+      for (let i = 0; i < e.touches.length; i++) {
+        const t = e.touches[i];
+        if (t.identifier === idA) a = t;
+        else if (t.identifier === idB) b = t;
+      }
+      if (a && b) {
+        e.preventDefault();
+        const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+        const delta = this.lastPinchDist - dist;
+        this.lastPinchDist = dist;
+        if (Math.abs(delta) > 0.25) {
+          this.addTouchZoomDelta(delta * 2.4);
+        }
+        return;
+      }
+    }
+
     if (this.canvasTouchId === null) return;
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
@@ -874,6 +966,30 @@ export class InputManager {
   };
 
   private onCanvasTouchEnd = (e: TouchEvent): void => {
+    if (this.pinchTouchIds !== null) {
+      const [idA, idB] = this.pinchTouchIds;
+      let endedPinch = false;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const id = e.changedTouches[i].identifier;
+        if (id === idA || id === idB) endedPinch = true;
+      }
+      if (endedPinch) {
+        this.pinchTouchIds = null;
+        this.lastPinchDist = 0;
+        // Re-anchor any single remaining canvas touch to avoid a camera jump
+        for (let i = 0; i < e.touches.length; i++) {
+          const t = e.touches[i];
+          if (t.target === this.element) {
+            this.canvasTouchId = t.identifier;
+            this.lastTouchX = t.clientX;
+            this.lastTouchY = t.clientY;
+            break;
+          }
+        }
+        return;
+      }
+    }
+
     if (this.canvasTouchId === null) return;
     for (let i = 0; i < e.changedTouches.length; i++) {
       if (e.changedTouches[i].identifier === this.canvasTouchId) {

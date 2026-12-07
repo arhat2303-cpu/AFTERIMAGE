@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Camera,
@@ -12,12 +12,13 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
+import { ReplayTouchControls } from '@/components/TouchControls';
 import { CameraController, type ReplayCameraMode } from '@/game/camera/cameraController';
 import { FixedTimestepClock } from '@/game/core/clock';
 import { SIM_HZ } from '@/game/core/constants';
 import { WorldSimulation, createIdleInput } from '@/game/core/simulation';
-import type { LevelDefinition, SavedReplay } from '@/game/core/types';
-import { InputManager } from '@/game/input/inputManager';
+import type { ActiveInputMode, LevelDefinition, SavedReplay } from '@/game/core/types';
+import { InputManager, detectInitialInputMode } from '@/game/input/inputManager';
 import { getCampaignLevelById } from '@/game/levels/campaignLevels';
 import {
   INFINITE_FACTORY_LEVEL,
@@ -44,8 +45,12 @@ const SPEEDS = [0.25, 0.5, 1, 2] as const;
 
 export function ReplayTheatreScreen() {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const topBarRef = useRef<HTMLDivElement | null>(null);
+  const transportRef = useRef<HTMLDivElement | null>(null);
+
   const activeReplay = useAppStore((s) => s.activeReplay);
   const savedReplays = useAppStore((s) => s.savedReplays);
+  const settings = useAppStore((s) => s.settings);
   const openReplay = useAppStore((s) => s.openReplay);
   const deleteReplay = useAppStore((s) => s.deleteReplay);
   const setScreen = useAppStore((s) => s.setScreen);
@@ -74,26 +79,81 @@ export function ReplayTheatreScreen() {
   const [hiddenIds, setHiddenIds] = useState<Record<string, boolean>>({});
   const [listOpen, setListOpen] = useState(false);
   const [recordingWebm, setRecordingWebm] = useState(false);
+  const [activeInputMode, setActiveInputMode] = useState<ActiveInputMode>(() =>
+    detectInitialInputMode()
+  );
+  const [inputReady, setInputReady] = useState<InputManager | null>(null);
+  const [hasCamOffset, setHasCamOffset] = useState(false);
+  const [barHeights, setBarHeights] = useState({ top: 64, bottom: 102 });
+
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
 
   const simRef = useRef<WorldSimulation | null>(null);
   const rendererRef = useRef<SceneRenderer | null>(null);
+  const camRef = useRef<CameraController | null>(null);
+  const inputRef = useRef<InputManager | null>(null);
   const stateRef = useRef({ camMode, speed, playing, followIdx });
   stateRef.current = { camMode, speed, playing, followIdx };
 
   const maxTicks = Math.max(60, replay.durationTicks);
+  const showTouch = settings.alwaysShowTouchControls || activeInputMode === 'touch';
+
+  // Keep global hybrid touch/mouse detection active even when WebGL is unavailable
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+        setActiveInputMode('touch');
+      } else if (e.pointerType === 'mouse') {
+        setActiveInputMode('mouse');
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, { passive: true });
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, []);
+
+  // Dynamically measure top bar & bottom transport bar so the virtual joystick & look pad never overlap
+  useEffect(() => {
+    const measure = () => {
+      const topH = topBarRef.current?.getBoundingClientRect().height ?? 64;
+      const bottomH = transportRef.current?.getBoundingClientRect().height ?? 102;
+      setBarHeights((prev) =>
+        Math.abs(prev.top - topH) < 1 && Math.abs(prev.bottom - bottomH) < 1
+          ? prev
+          : { top: topH, bottom: bottomH }
+      );
+    };
+    measure();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      if (topBarRef.current) ro.observe(topBarRef.current);
+      if (transportRef.current) ro.observe(transportRef.current);
+    }
+    window.addEventListener('resize', measure, { passive: true });
+    window.addEventListener('orientationchange', measure, { passive: true });
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
+    };
+  }, [replay.id, replay.timelines.length, camMode, showTouch]);
 
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
 
     const level = resolveReplayLevel(replay);
-    const { settings, save } = useAppStore.getState();
+    const { settings: initSettings, save } = useAppStore.getState();
 
     let renderer: SceneRenderer | null = null;
     let input: InputManager | null = null;
     let rafId = 0;
+
+    setHiddenIds({});
+    setCurrentTick(0);
+    setHasCamOffset(false);
 
     try {
       const sim = new WorldSimulation(level, {
@@ -103,27 +163,41 @@ export function ReplayTheatreScreen() {
       });
       simRef.current = sim;
 
-      renderer = new SceneRenderer(el, settings, save.equipped);
+      renderer = new SceneRenderer(el, initSettings, save.equipped);
       renderer.buildLevel(level);
       rendererRef.current = renderer;
 
       const cam = new CameraController();
-      cam.setSmoothing(settings.cameraSmoothing);
-      cam.applyFov(renderer.camera, settings.cameraFov);
+      cam.setSmoothing(initSettings.cameraSmoothing);
+      cam.applyFov(renderer.camera, initSettings.cameraFov);
       cam.reset(level.spawn, { yaw: 0, pitch: 0.45, distance: 11 });
+      camRef.current = cam;
+
       input = new InputManager();
+      input.setBindings(initSettings.keyBindings);
       input.configurePointer({
         pointerLockMode: 'off',
         mouseDragMode: 'both',
         captureAllowed: true,
       });
-      input.attach(renderer.renderer.domElement, {});
+      input.attach(renderer.renderer.domElement, {
+        onControlStateChange: (_status, mode) => {
+          setActiveInputMode(mode);
+        },
+        onCameraReset: () => {
+          cam.resetReplayOffset(stateRef.current.camMode === 'orbit');
+          setHasCamOffset(false);
+        },
+      });
+      inputRef.current = input;
+      setInputReady(input);
 
       const clock = new FixedTimestepClock();
       const idle = createIdleInput();
       let last = performance.now();
       let elapsed = 0;
       let uiAcc = 0;
+      let lastOffsetFlag = false;
 
       const loop = (now: number) => {
         rafId = requestAnimationFrame(loop);
@@ -131,18 +205,51 @@ export function ReplayTheatreScreen() {
         last = now;
         elapsed += dt;
 
-        const look = input!.consumeLookDelta();
-        if (look.dx !== 0 || look.dy !== 0) {
-          cam.applyLookDelta(look.dx, look.dy, {
-            sensitivityX: settings.cameraSensitivity,
-            sensitivityY: settings.cameraVerticalSensitivity,
-            invertX: settings.invertCameraX,
-            invertY: settings.invertCameraY,
-          });
-        }
-        if (look.wheel !== 0) cam.applyZoomDelta(look.wheel);
+        const liveSettings = useAppStore.getState().settings;
+        cam.setSmoothing(liveSettings.cameraSmoothing);
+        cam.applyFov(renderer!.camera, liveSettings.cameraFov);
+        input!.setBindings(liveSettings.keyBindings);
+        input!.pollGamepad(dt);
 
         const { camMode: cm, speed: sp, playing: pl, followIdx: fi } = stateRef.current;
+        const look = input!.consumeLookDelta();
+        let didManualLook = false;
+
+        if (look.mouseDx !== 0 || look.mouseDy !== 0) {
+          cam.applyLookDelta(look.mouseDx, look.mouseDy, {
+            sensitivityX: liveSettings.cameraSensitivity,
+            sensitivityY: liveSettings.cameraVerticalSensitivity,
+            invertX: liveSettings.invertCameraX,
+            invertY: liveSettings.invertCameraY,
+          });
+          didManualLook = true;
+        }
+        if (look.touchDx !== 0 || look.touchDy !== 0) {
+          cam.applyLookDelta(look.touchDx, look.touchDy, {
+            sensitivityX: liveSettings.touchSensitivity * 1.4,
+            sensitivityY: liveSettings.touchSensitivity * 1.15,
+            invertX: liveSettings.invertCameraX,
+            invertY: liveSettings.invertCameraY,
+          });
+          didManualLook = true;
+        }
+        if (look.padDx !== 0 || look.padDy !== 0) {
+          cam.applyLookDelta(look.padDx, look.padDy, {
+            sensitivityX: liveSettings.cameraSensitivity,
+            sensitivityY: liveSettings.cameraVerticalSensitivity,
+            invertX: liveSettings.invertCameraX,
+            invertY: liveSettings.invertCameraY,
+          });
+          didManualLook = true;
+        }
+        if (didManualLook && cm === 'orbit') {
+          cam.markOrbitUserControlled();
+        }
+        if (look.wheel !== 0) {
+          cam.applyReplayZoomDelta(look.wheel, cm);
+        }
+
+        // Simulation runs strictly on idle input in replayOnly mode — spectator camera/joystick NEVER modifies timelines or puzzle state
         if (pl && simRef.current) {
           clock.advance(
             dt,
@@ -181,12 +288,17 @@ export function ReplayTheatreScreen() {
         if (uiAcc >= 0.08) {
           uiAcc = 0;
           setCurrentTick(active.tick);
+          const nextOffset = cm !== 'free' && cam.hasReplayOffset();
+          if (nextOffset !== lastOffsetFlag) {
+            lastOffsetFlag = nextOffset;
+            setHasCamOffset(nextOffset);
+          }
         }
       };
 
       rafId = requestAnimationFrame(loop);
     } catch {
-      // ignore webgl error in headless
+      // ignore webgl error in headless environments
     }
 
     return () => {
@@ -202,8 +314,32 @@ export function ReplayTheatreScreen() {
       renderer?.dispose();
       simRef.current = null;
       rendererRef.current = null;
+      camRef.current = null;
+      inputRef.current = null;
+      setInputReady(null);
     };
   }, [replay.id, maxTicks]);
+
+  // Pause direct canvas orbit/zoom while the Saved Replays drawer is open
+  useEffect(() => {
+    inputRef.current?.configurePointer({
+      captureAllowed: !listOpen,
+      allowDragWhenUncapturable: false,
+    });
+  }, [listOpen]);
+
+  const selectCamMode = useCallback((nextMode: ReplayCameraMode) => {
+    setCamMode(nextMode);
+    camRef.current?.prepareReplayMode(nextMode, rendererRef.current?.camera, nextMode !== 'free');
+    if (nextMode !== 'free') {
+      setHasCamOffset(false);
+    }
+  }, []);
+
+  const handleRecenter = useCallback(() => {
+    camRef.current?.resetReplayOffset(stateRef.current.camMode === 'orbit');
+    setHasCamOffset(false);
+  }, []);
 
   const scrubTo = (tick: number) => {
     const level = resolveReplayLevel(replay);
@@ -293,37 +429,25 @@ export function ReplayTheatreScreen() {
       <div ref={hostRef} className="canvas-layer" />
 
       {/* Top Bar */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 14,
-          left: 16,
-          right: 16,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 10,
-          flexWrap: 'wrap',
-          pointerEvents: 'none',
-        }}
-      >
-        <div className="glass-panel" style={{ padding: '8px 14px', display: 'flex', alignItems: 'center', gap: 10, pointerEvents: 'auto' }}>
+      <div ref={topBarRef} className="replay-topbar">
+        <div className="glass-panel replay-title-card">
           <button className="btn btn-secondary btn-xs" onClick={() => setScreen('menu')}>
             <ArrowLeft size={14} /> Menu
           </button>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div className="tag" style={{ fontSize: '0.6rem' }}>REPLAY THEATRE</div>
-            <div style={{ fontSize: '0.9rem', fontWeight: 700 }}>{replay.levelName}</div>
+            <div className="replay-level-name">{replay.levelName}</div>
           </div>
         </div>
 
-        <div className="glass-panel" style={{ padding: '6px 10px', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', pointerEvents: 'auto' }}>
-          <Camera size={14} color="var(--cyan)" />
+        <div className="glass-panel replay-controls-card">
+          <Camera size={14} color="var(--cyan)" style={{ flexShrink: 0 }} />
           {(['orbit', 'isometric', 'third_person', 'free'] as ReplayCameraMode[]).map((m) => (
             <button
               key={m}
               className={`btn btn-xs ${camMode === m ? 'btn-primary' : 'btn-ghost'}`}
-              onClick={() => setCamMode(m)}
+              onClick={() => selectCamMode(m)}
+              data-testid={`btn-cam-${m}`}
             >
               {m === 'third_person' ? '3rd Person' : m === 'isometric' ? 'Isometric' : m === 'free' ? 'Free Cam' : 'Orbit'}
             </button>
@@ -331,7 +455,11 @@ export function ReplayTheatreScreen() {
           {camMode === 'third_person' && replay.timelines.length > 1 && (
             <button
               className="btn btn-secondary btn-xs"
-              onClick={() => setFollowIdx((i) => (i + 1) % replay.timelines.length)}
+              onClick={() => {
+                setFollowIdx((i) => (i + 1) % replay.timelines.length);
+                camRef.current?.resetReplayOffset(false);
+                setHasCamOffset(false);
+              }}
             >
               Target T{(followIdx % replay.timelines.length) + 1}
             </button>
@@ -354,19 +482,26 @@ export function ReplayTheatreScreen() {
         </div>
       </div>
 
+      {/* Multi-touch Mobile & Tablet Spectator Controls (reuses shared campaign VirtualJoystick & TouchCameraPad) */}
+      {showTouch && (
+        <ReplayTouchControls
+          input={inputReady}
+          camMode={camMode}
+          touchInputActive={activeInputMode === 'touch'}
+          lookPadDisabled={listOpen}
+          topClearancePx={barHeights.top}
+          bottomClearancePx={barHeights.bottom}
+          hasOffset={hasCamOffset}
+          onRecenter={handleRecenter}
+        />
+      )}
+
       {/* Saved Replays Drawer */}
       {listOpen && (
         <div
-          className="glass-panel"
+          className="glass-panel replay-drawer"
           style={{
-            position: 'absolute',
-            top: 72,
-            right: 16,
-            width: 300,
-            maxHeight: '55dvh',
-            overflowY: 'auto',
-            padding: 14,
-            zIndex: 30,
+            top: `calc(max(12px, env(safe-area-inset-top)) + ${Math.round(barHeights.top)}px + 8px)`,
           }}
         >
           <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: 8 }}>
@@ -419,33 +554,29 @@ export function ReplayTheatreScreen() {
 
       {/* Bottom Cinematic Transport Bar */}
       <div
-        className="glass-panel"
-        style={{
-          position: 'absolute',
-          left: 16,
-          right: 16,
-          bottom: 16,
-          padding: '12px 16px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 10,
-        }}
+        ref={transportRef}
+        className="glass-panel replay-transport"
+        data-testid="replay-transport"
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button
-            className="btn btn-primary btn-xs"
-            onClick={() => setPlaying(!playing)}
-          >
-            {playing ? <Pause size={14} /> : <Play size={14} />}
-            {playing ? 'Pause' : 'Play'}
-          </button>
-          <button
-            className="btn btn-secondary btn-xs"
-            onClick={() => scrubTo(0)}
-            title="Restart replay"
-          >
-            <RotateCcw size={13} />
-          </button>
+        <div className="replay-transport-row">
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <button
+              className="btn btn-primary btn-xs"
+              onClick={() => setPlaying(!playing)}
+              data-testid="btn-replay-play"
+            >
+              {playing ? <Pause size={14} /> : <Play size={14} />}
+              {playing ? 'Pause' : 'Play'}
+            </button>
+            <button
+              className="btn btn-secondary btn-xs"
+              onClick={() => scrubTo(0)}
+              title="Restart replay"
+              aria-label="Restart replay"
+            >
+              <RotateCcw size={13} />
+            </button>
+          </div>
 
           <input
             type="range"
@@ -456,15 +587,15 @@ export function ReplayTheatreScreen() {
               setPlaying(false);
               scrubTo(Number(e.target.value));
             }}
-            style={{ flex: 1, accentColor: 'var(--cyan)' }}
+            className="replay-scrubber"
             aria-label="Scrub replay timeline"
           />
 
-          <span className="mono" style={{ fontSize: '0.78rem', minWidth: 96, textAlign: 'right' }}>
+          <span className="mono replay-timecode">
             {(currentTick / SIM_HZ).toFixed(1)}s / {(maxTicks / SIM_HZ).toFixed(1)}s
           </span>
 
-          <div style={{ display: 'inline-flex', gap: 3 }}>
+          <div className="replay-speed-group">
             {SPEEDS.map((sp) => (
               <button
                 key={sp}
@@ -478,8 +609,8 @@ export function ReplayTheatreScreen() {
         </div>
 
         {/* Timeline visibility pills */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: '0.72rem' }}>
-          <span style={{ color: 'var(--text-dim)' }}>Echoes:</span>
+        <div className="replay-echo-row">
+          <span style={{ color: 'var(--text-dim)', flexShrink: 0 }}>Echoes:</span>
           {replay.timelines.map((tl) => {
             const visible = !hiddenIds[tl.id];
             return (
@@ -490,6 +621,7 @@ export function ReplayTheatreScreen() {
                 style={{
                   borderColor: visible ? tl.color : 'rgba(255,255,255,0.1)',
                   opacity: visible ? 1 : 0.35,
+                  flexShrink: 0,
                 }}
               >
                 {visible ? <Eye size={11} color={tl.color} /> : <EyeOff size={11} />}
@@ -498,8 +630,10 @@ export function ReplayTheatreScreen() {
             );
           })}
           {camMode === 'free' && (
-            <span style={{ marginLeft: 'auto', color: 'var(--cyan)' }}>
-              Free Cam: WASD fly · Space/Shift up-down · Drag look
+            <span className="replay-cam-hint">
+              {showTouch
+                ? 'Free Cam: Joystick fly · Up/Down height · Drag look · Pinch zoom'
+                : 'Free Cam: WASD fly · Space/Shift up-down · Drag look · Scroll zoom'}
             </span>
           )}
         </div>

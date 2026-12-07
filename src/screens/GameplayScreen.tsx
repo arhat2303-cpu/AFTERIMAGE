@@ -25,6 +25,7 @@ import { TouchControls } from '@/components/TouchControls';
 import { PATTERN_GLYPHS } from '@/game/core/constants';
 import { GameEngineController } from '@/game/core/engineController';
 import type { ActiveInputMode, CameraControlStatus } from '@/game/core/types';
+import { detectInitialInputMode } from '@/game/input/inputManager';
 import { useAppStore } from '@/state/useAppStore';
 import { formatKeyCode, formatStopwatchMs, formatTimer } from '@/utils/math';
 
@@ -34,7 +35,9 @@ export function GameplayScreen() {
   const [ctrlReady, setCtrlReady] = useState<GameEngineController | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
   const [cameraStatus, setCameraStatus] = useState<CameraControlStatus>('click_to_lock');
-  const [activeInputMode, setActiveInputMode] = useState<ActiveInputMode>('mouse');
+  const [activeInputMode, setActiveInputMode] = useState<ActiveInputMode>(() =>
+    detectInitialInputMode()
+  );
 
   const activeLevel = useAppStore((s) => s.activeLevel);
   const activeMode = useAppStore((s) => s.activeMode);
@@ -344,24 +347,26 @@ export function GameplayScreen() {
                 </div>
               )}
 
-              <div className="glass-pill hud-key-bar hud-interactive">
-                <span><span className="key-cap key-cap-muted">WASD</span> Move</span>
-                <span><span className="key-cap key-cap-muted">SPACE</span> Jump</span>
-                <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.interact)}</span> Interact</span>
-                <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.grab)}</span> Grab</span>
-                <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.reset)}</span> Reset</span>
-                <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.discard)}</span> Discard</span>
-                <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.timeline)}</span> Timeline</span>
-                <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.cameraDistance ?? 'KeyV')}</span> Zoom</span>
-                <span><span className="key-cap key-cap-muted">MMB</span> Center</span>
-                <button
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--cyan)', fontSize: '0.72rem' }}
-                  onClick={() => ctrlRef.current?.requestCameraLock()}
-                  title="Lock mouse cursor or drag to rotate camera (Scroll to zoom)"
-                >
-                  <MousePointerClick size={12} /> {cameraStatus === 'locked' ? 'Mouse Locked' : 'Lock Camera'}
-                </button>
-              </div>
+              {activeInputMode !== 'touch' && (
+                <div className="glass-pill hud-key-bar hud-interactive">
+                  <span><span className="key-cap key-cap-muted">WASD</span> Move</span>
+                  <span><span className="key-cap key-cap-muted">SPACE</span> Jump</span>
+                  <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.interact)}</span> Interact</span>
+                  <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.grab)}</span> Grab</span>
+                  <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.reset)}</span> Reset</span>
+                  <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.discard)}</span> Discard</span>
+                  <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.timeline)}</span> Timeline</span>
+                  <span><span className="key-cap key-cap-muted">{formatKeyCode(kb.cameraDistance ?? 'KeyV')}</span> Zoom</span>
+                  <span><span className="key-cap key-cap-muted">MMB</span> Center</span>
+                  <button
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--cyan)', fontSize: '0.72rem' }}
+                    onClick={() => ctrlRef.current?.requestCameraLock()}
+                    title="Lock mouse cursor or drag to rotate camera (Scroll to zoom)"
+                  >
+                    <MousePointerClick size={12} /> {cameraStatus === 'locked' ? 'Mouse Locked' : 'Lock Camera'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

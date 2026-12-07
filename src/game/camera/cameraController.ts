@@ -13,6 +13,9 @@ export const CAMERA_MAX_PITCH = 1.32; // ~+76° (looking downward without flippi
 export const CAMERA_DEFAULT_PITCH = 0.42;
 export const CAMERA_MIN_FOV = 50;
 export const CAMERA_MAX_FOV = 100;
+export const REPLAY_MIN_DISTANCE = 5.0;
+export const REPLAY_MAX_DISTANCE = 42.0;
+export const REPLAY_PAN_LIMIT = 80.0;
 
 export interface CameraLookOptions {
   sensitivityX: number;
@@ -55,10 +58,15 @@ export class CameraController {
   private smoothTarget = new THREE.Vector3(0, 1.38, 0);
   private initialized = false;
 
-  // Free camera state for Replay Theatre
+  // Free & spectator camera state for Replay Theatre (strictly decoupled from simulation)
   public freePos = new THREE.Vector3(0, 10, 16);
   public freeYaw = 0;
   public freePitch = 0.45;
+  public replayPanOffset = new THREE.Vector3(0, 0, 0);
+  public orbitAutoAngle = 0.45;
+  public orbitUserControlled = false;
+  public replayDistance = 18.5;
+  private smoothReplayDistance = 18.5;
 
   public reset(target: Vec3, preset?: { yaw: number; pitch: number; distance: number }): void {
     const startYaw = preset?.yaw ?? 0;
@@ -77,6 +85,14 @@ export class CameraController {
     this.smoothUserDistance = this.targetDistance;
     this.distance = this.targetDistance;
     this.smoothTarget.set(target.x, target.y + 1.38, target.z);
+    this.replayPanOffset.set(0, 0, 0);
+    this.orbitAutoAngle = 0.45;
+    this.orbitUserControlled = false;
+    this.replayDistance = 18.5;
+    this.smoothReplayDistance = 18.5;
+    this.freePos.set(target.x, Math.max(8, target.y + 10), target.z + 16);
+    this.freeYaw = startYaw;
+    this.freePitch = startPitch;
     this.initialized = false;
   }
 
@@ -290,6 +306,95 @@ export class CameraController {
     camera.lookAt(center.x, center.y + 1.4, center.z - 1.2);
   }
 
+  /**
+   * Transitions Free Cam seamlessly from whichever camera pose is currently rendered.
+   */
+  public syncFreeCamFromCamera(camera: THREE.PerspectiveCamera): void {
+    this.freePos.set(
+      clamp(camera.position.x, -REPLAY_PAN_LIMIT, REPLAY_PAN_LIMIT),
+      clamp(camera.position.y, 1.2, 42),
+      clamp(camera.position.z, -REPLAY_PAN_LIMIT, REPLAY_PAN_LIMIT)
+    );
+    const dir = new THREE.Vector3();
+    camera.getWorldDirection(dir);
+    if (dir.lengthSq() > 1e-6) {
+      dir.normalize();
+      this.freePitch = clamp(Math.asin(clamp(-dir.y, -1, 1)), -1.25, 1.38);
+      if (Math.hypot(dir.x, dir.z) > 1e-4) {
+        this.freeYaw = Math.atan2(-dir.x, -dir.z);
+      }
+    }
+  }
+
+  public markOrbitUserControlled(): void {
+    this.orbitUserControlled = true;
+  }
+
+  public hasReplayOffset(): boolean {
+    return this.replayPanOffset.lengthSq() > 0.04;
+  }
+
+  public resetReplayOffset(reEnableOrbit = false): void {
+    this.smoothTarget.sub(this.replayPanOffset);
+    this.replayPanOffset.set(0, 0, 0);
+    if (reEnableOrbit) {
+      this.orbitUserControlled = false;
+      this.replayDistance = 18.5;
+    }
+  }
+
+  public prepareReplayMode(
+    mode: ReplayCameraMode,
+    camera?: THREE.PerspectiveCamera | null,
+    resetOffset = true
+  ): void {
+    if (mode === 'free') {
+      if (camera) this.syncFreeCamFromCamera(camera);
+      return;
+    }
+    if (resetOffset) {
+      this.resetReplayOffset(mode === 'orbit');
+    }
+    if (mode === 'isometric') {
+      this.replayDistance = clamp(this.replayDistance, 14, REPLAY_MAX_DISTANCE);
+      this.targetPitch = clamp(Math.max(this.targetPitch, 0.66), 0.35, 1.32);
+    } else if (mode === 'orbit') {
+      this.targetPitch = clamp(this.targetPitch, 0.08, 1.3);
+      if (this.targetPitch < 0.2) this.targetPitch = 0.48;
+    }
+  }
+
+  /**
+   * Zoom handler for Replay Theatre across all 4 camera modes (mouse wheel or touch pinch).
+   * deltaY < 0 zooms closer / forward; deltaY > 0 zooms farther / backward.
+   */
+  public applyReplayZoomDelta(deltaY: number, mode: ReplayCameraMode): void {
+    if (!Number.isFinite(deltaY) || deltaY === 0) return;
+    const clampedDelta = clamp(deltaY, -400, 400);
+    if (mode === 'third_person') {
+      this.applyZoomDelta(clampedDelta);
+      return;
+    }
+    if (mode === 'free') {
+      const dolly = -clampedDelta * 0.016;
+      const sinY = Math.sin(this.freeYaw);
+      const cosY = Math.cos(this.freeYaw);
+      const cosP = Math.cos(this.freePitch);
+      const sinP = Math.sin(this.freePitch);
+      this.freePos.x = clamp(this.freePos.x - sinY * cosP * dolly, -REPLAY_PAN_LIMIT, REPLAY_PAN_LIMIT);
+      this.freePos.y = clamp(this.freePos.y - sinP * dolly, 1.2, 42);
+      this.freePos.z = clamp(this.freePos.z - cosY * cosP * dolly, -REPLAY_PAN_LIMIT, REPLAY_PAN_LIMIT);
+      return;
+    }
+    // Orbit & Isometric share generous spectator zoom range
+    const step = clampedDelta * 0.012 * (0.65 + this.replayDistance / 24);
+    this.replayDistance = clamp(
+      this.replayDistance + step,
+      REPLAY_MIN_DISTANCE,
+      REPLAY_MAX_DISTANCE
+    );
+  }
+
   public updateReplayCamera(
     camera: THREE.PerspectiveCamera,
     mode: ReplayCameraMode,
@@ -300,32 +405,146 @@ export class CameraController {
     dt: number,
     freeMove: { x: number; z: number; up: number }
   ): void {
+    const safeDt = clamp(dt, 0, 0.1);
+    let moveX = Number.isFinite(freeMove.x) ? freeMove.x : 0;
+    let moveZ = Number.isFinite(freeMove.z) ? freeMove.z : 0;
+    const moveUp = clamp(Number.isFinite(freeMove.up) ? freeMove.up : 0, -1, 1);
+    const moveLen = Math.hypot(moveX, moveZ);
+    if (moveLen > 1) {
+      moveX /= moveLen;
+      moveZ /= moveLen;
+    }
+    const hasHorizMove = moveLen > 1e-4;
+    const s = clamp(this.smoothing, 0, 1);
+    const angleLambda = s <= 0.005 ? 1000 : 42 * Math.pow(0.17, s);
+
+    const applyHorizontalPan = (activeYaw: number, speedPerSec: number): { dx: number; dz: number } => {
+      if (!hasHorizMove) return { dx: 0, dz: 0 };
+      const sinY = Math.sin(activeYaw);
+      const cosY = Math.cos(activeYaw);
+      const step = speedPerSec * safeDt;
+      const prevX = this.replayPanOffset.x;
+      const prevZ = this.replayPanOffset.z;
+      this.replayPanOffset.x = clamp(
+        prevX + (moveX * cosY - moveZ * sinY) * step,
+        -REPLAY_PAN_LIMIT,
+        REPLAY_PAN_LIMIT
+      );
+      this.replayPanOffset.z = clamp(
+        prevZ + (-moveX * sinY - moveZ * cosY) * step,
+        -REPLAY_PAN_LIMIT,
+        REPLAY_PAN_LIMIT
+      );
+      return {
+        dx: this.replayPanOffset.x - prevX,
+        dz: this.replayPanOffset.z - prevZ,
+      };
+    };
+
     switch (mode) {
-      case 'orbit':
-        this.updateCinematicOrbit(camera, center, elapsed, 18.5, 10.2, 0.18);
+      case 'orbit': {
+        if (hasHorizMove) {
+          this.orbitUserControlled = true;
+        }
+        if (!this.orbitUserControlled) {
+          this.orbitAutoAngle += 0.18 * safeDt;
+        }
+        if (s <= 0.005) {
+          this.yaw = this.targetYaw;
+          this.pitch = this.targetPitch;
+        } else {
+          this.yaw = damp(this.yaw, this.targetYaw, angleLambda, safeDt);
+          this.pitch = damp(this.pitch, this.targetPitch, angleLambda, safeDt);
+        }
+        this.smoothReplayDistance =
+          s <= 0.005
+            ? this.replayDistance
+            : damp(this.smoothReplayDistance, this.replayDistance, 14, safeDt);
+
+        const activeYaw = this.orbitAutoAngle + this.yaw;
+        applyHorizontalPan(activeYaw, 13.5);
+
+        const basePitch = this.orbitUserControlled
+          ? clamp(this.pitch, 0.06, 1.32)
+          : clamp(this.pitch + Math.sin(elapsed * 0.25) * 0.04, 0.08, 1.32);
+        const dist = this.smoothReplayDistance;
+        const tx = center.x + this.replayPanOffset.x;
+        const ty = center.y + 1.4;
+        const tz = center.z + this.replayPanOffset.z;
+
+        const cosP = Math.cos(basePitch);
+        const sinP = Math.sin(basePitch);
+        camera.position.set(
+          tx + Math.sin(activeYaw) * cosP * dist,
+          Math.max(1.0, ty + sinP * dist),
+          tz + Math.cos(activeYaw) * cosP * dist
+        );
+        camera.lookAt(tx, ty, tz);
         break;
+      }
       case 'isometric': {
-        const isoDist = 24;
-        this.yaw = damp(this.yaw, this.targetYaw, 18, dt);
+        if (s <= 0.005) {
+          this.yaw = this.targetYaw;
+          this.pitch = this.targetPitch;
+        } else {
+          this.yaw = damp(this.yaw, this.targetYaw, angleLambda, safeDt);
+          this.pitch = damp(this.pitch, this.targetPitch, angleLambda, safeDt);
+        }
+        this.smoothReplayDistance =
+          s <= 0.005
+            ? this.replayDistance
+            : damp(this.smoothReplayDistance, this.replayDistance, 14, safeDt);
+
         const angle = this.yaw + Math.PI * 0.25;
-        const tx = focusActorPos ? focusActorPos.x * 0.35 : center.x;
-        const tz = focusActorPos ? focusActorPos.z * 0.35 : center.z;
-        camera.position.x = damp(camera.position.x, tx + Math.sin(angle) * isoDist, 5, dt);
-        camera.position.y = damp(camera.position.y, 18.5, 5, dt);
-        camera.position.z = damp(camera.position.z, tz + Math.cos(angle) * isoDist, 5, dt);
+        applyHorizontalPan(angle, 14.5);
+
+        const isoPitch = clamp(this.pitch, 0.35, 1.32);
+        const isoDist = Math.max(10, this.smoothReplayDistance * 1.22);
+        const tx = (focusActorPos ? focusActorPos.x * 0.35 : center.x) + this.replayPanOffset.x;
+        const tz = (focusActorPos ? focusActorPos.z * 0.35 : center.z) + this.replayPanOffset.z;
+        const cosP = Math.cos(isoPitch);
+        const sinP = Math.sin(isoPitch);
+        camera.position.set(
+          tx + Math.sin(angle) * cosP * isoDist,
+          Math.max(3.5, 0.5 + sinP * isoDist),
+          tz + Math.cos(angle) * cosP * isoDist
+        );
         camera.lookAt(tx, 0.5, tz);
         break;
       }
-      case 'third_person':
-        this.updateFollow(camera, focusActorPos ?? center, colliders, dt, false);
+      case 'third_person': {
+        const delta = applyHorizontalPan(this.yaw, 11.5);
+        // Apply pan offset directly into smoothTarget so spectator panning stops immediately on release
+        this.smoothTarget.x += delta.dx;
+        this.smoothTarget.z += delta.dz;
+        const base = focusActorPos ?? center;
+        const target: Vec3 = {
+          x: base.x + this.replayPanOffset.x,
+          y: base.y,
+          z: base.z + this.replayPanOffset.z,
+        };
+        this.updateFollow(camera, target, colliders, safeDt, false);
         break;
+      }
       case 'free': {
-        const speed = 13 * dt;
+        const speed = 13 * safeDt;
         const sinY = Math.sin(this.freeYaw);
         const cosY = Math.cos(this.freeYaw);
-        this.freePos.x += (freeMove.x * cosY - freeMove.z * sinY) * speed;
-        this.freePos.z += (-freeMove.x * sinY - freeMove.z * cosY) * speed;
-        this.freePos.y = clamp(this.freePos.y + freeMove.up * speed, 1.2, 42);
+        if (hasHorizMove) {
+          this.freePos.x = clamp(
+            this.freePos.x + (moveX * cosY - moveZ * sinY) * speed,
+            -REPLAY_PAN_LIMIT,
+            REPLAY_PAN_LIMIT
+          );
+          this.freePos.z = clamp(
+            this.freePos.z + (-moveX * sinY - moveZ * cosY) * speed,
+            -REPLAY_PAN_LIMIT,
+            REPLAY_PAN_LIMIT
+          );
+        }
+        if (Math.abs(moveUp) > 1e-4) {
+          this.freePos.y = clamp(this.freePos.y + moveUp * 11 * safeDt, 1.2, 42);
+        }
         camera.position.copy(this.freePos);
         const lookDist = 10;
         camera.lookAt(
