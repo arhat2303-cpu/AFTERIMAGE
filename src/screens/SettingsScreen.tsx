@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
+  Loader2,
+
   ArrowLeft,
   Download,
   Film,
@@ -7,6 +9,7 @@ import {
   RotateCcw,
   Trash2,
   Upload,
+
 } from 'lucide-react';
 import { PlayerAvatar, SyncStatusBadge } from '@/components/SyncStatusBadge';
 import type {
@@ -55,6 +58,8 @@ export function SettingsScreen() {
 
   const accountUser = useAccountStore((s) => s.user);
   const syncStatus = useAccountStore((s) => s.syncStatus);
+  const accountInitialized = useAccountStore((s) => s.initialized);
+  const accountInitializing = useAccountStore((s) => s.initializing);
   const pendingCount = useAccountStore((s) => s.pendingCount);
   const openAuthModal = useAccountStore((s) => s.openAuthModal);
   const openProfileModal = useAccountStore((s) => s.openProfileModal);
@@ -196,6 +201,10 @@ export function SettingsScreen() {
                       Manage Account
                     </button>
                   </>
+                ) : !accountInitialized || accountInitializing ? (
+                  <span className="tag mono" aria-live="polite" data-testid="btn-sign-in-restoring">
+                    <Loader2 size={12} className="gw-spin" /> Restoring session…
+                  </span>
                 ) : (
                   <button
                     type="button"

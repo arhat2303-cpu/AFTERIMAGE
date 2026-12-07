@@ -2,12 +2,14 @@ import { useEffect } from 'react';
 import { AuthModal } from '@/components/AuthModal';
 import { GuestMigrationModal } from '@/components/GuestMigrationModal';
 import { ProfileModal } from '@/components/ProfileModal';
+import { TemporalAssistanceModal } from '@/components/TemporalAssistanceModal';
 import { ToastLayer } from '@/components/ToastLayer';
 import { soundEngine } from '@/game/audio/soundEngine';
 import { decodeLevelShareCode, extractLevelCodeFromInput } from '@/game/levels/shareCode';
 import { AchievementsScreen } from '@/screens/AchievementsScreen';
 import { CampaignScreen } from '@/screens/CampaignScreen';
 import { ChapterCompletionScreen } from '@/screens/ChapterCompletionScreen';
+import { EchoGuideScreen } from '@/screens/EchoGuideScreen';
 import { CollectionScreen } from '@/screens/CollectionScreen';
 import { FieldGuideScreen } from '@/screens/FieldGuideScreen';
 import { GameplayScreen } from '@/screens/GameplayScreen';
@@ -23,6 +25,7 @@ import { useAppStore } from '@/state/useAppStore';
 
 export function App() {
   const screen = useAppStore((s) => s.screen);
+  const activeGuideLevelId = useAppStore((s) => s.activeGuideLevelId);
   const reducedMotion = useAppStore((s) => s.settings.reducedMotion);
   const hydrateAsync = useAppStore((s) => s.hydrateAsync);
 
@@ -90,6 +93,9 @@ export function App() {
       {screen === 'leaderboards' && <LeaderboardsScreen />}
       {screen === 'guide' && <FieldGuideScreen />}
       {screen === 'settings' && <SettingsScreen />}
+      {/* Echo Guide is a full-screen spectator player that overlays gameplay (never mutates it). */}
+      {activeGuideLevelId && <EchoGuideScreen />}
+      <TemporalAssistanceModal />
       <AuthModal />
       <ProfileModal />
       <GuestMigrationModal />

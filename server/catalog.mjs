@@ -122,6 +122,12 @@ export const ACHIEVEMENT_REWARDS = Object.freeze({
   reality_architect: { coins: 150, xp: 220 },
   master_of_dimensions: { coins: 140, xp: 200 },
   chrono_legend: { coins: 450, xp: 650 },
+  // Temporal Assistance (5 optional accessibility achievements — rewards < assistance prices)
+  temporal_student: { coins: 25, xp: 60 },
+  echo_apprentice: { coins: 20, xp: 50 },
+  knowledge_is_power: { coins: 30, xp: 70 },
+  second_chance: { coins: 35, xp: 80 },
+  independent_architect: { coins: 100, xp: 200 },
 });
 
 export const VALID_GAME_MODES = new Set([
@@ -160,6 +166,17 @@ export function createEmptyAfterimageSave(walletBalance = 0) {
     glitchCoins: Math.max(0, Math.floor(walletBalance)),
     xp: 0,
     levelProgress: {},
+    chamberAssistance: {},
+    assistanceStats: {
+      hintsPurchased: 0,
+      guidesPurchased: 0,
+      guidesWatched: 0,
+      bypassesPurchased: 0,
+      chambersClearedAfterHint: 0,
+      chambersClearedAfterGuide: 0,
+      previouslyBypassedChambersCleared: 0,
+      assistedFreeChaptersCleared: [],
+    },
     ownedCosmetics: [...STARTER_COSMETICS],
     equipped: {
       skinId: 'skin_original',
@@ -262,9 +279,44 @@ export function sanitizeRawSave(raw, walletBalance = 0) {
           ? Array.from(new Set(rec.terminalsRead.filter((t) => typeof t === 'string' && t.length <= 80))).slice(0, 50)
           : [],
         lastCompletedAt: safeNonNegInt(rec.lastCompletedAt, 9_999_999_999_999),
+        attempts: safeNonNegInt(rec.attempts, 100_000),
+        assistanceUnlocked: Boolean(rec.assistanceUnlocked),
+        bypassed: Boolean(rec.bypassed),
+        bypassedAt: safeNonNegInt(rec.bypassedAt, 9_999_999_999_999),
       };
     }
   }
+
+  // Temporal Assistance: permanent per-chamber entitlements + monotonic counters
+  const chamberAssistance = {};
+  if (raw.chamberAssistance && typeof raw.chamberAssistance === 'object') {
+    for (const [levelId, rec] of Object.entries(raw.chamberAssistance).slice(0, 300)) {
+      if (!levelId || levelId.length > 80 || !rec || typeof rec !== 'object') continue;
+      chamberAssistance[levelId] = {
+        hintOwned: Boolean(rec.hintOwned),
+        guideOwned: Boolean(rec.guideOwned),
+        guideWatched: Boolean(rec.guideWatched),
+        hintPaid: safeNonNegInt(rec.hintPaid, 10_000),
+        guidePaid: safeNonNegInt(rec.guidePaid, 10_000),
+        guideStepReached: safeNonNegInt(rec.guideStepReached, 999),
+        updatedAt: safeNonNegInt(rec.updatedAt, 9_999_999_999_999),
+      };
+    }
+  }
+  const assistRaw =
+    raw.assistanceStats && typeof raw.assistanceStats === 'object' ? raw.assistanceStats : {};
+  const assistanceStats = {
+    hintsPurchased: safeNonNegInt(assistRaw.hintsPurchased, 100_000),
+    guidesPurchased: safeNonNegInt(assistRaw.guidesPurchased, 100_000),
+    guidesWatched: safeNonNegInt(assistRaw.guidesWatched, 100_000),
+    bypassesPurchased: safeNonNegInt(assistRaw.bypassesPurchased, 100_000),
+    chambersClearedAfterHint: safeNonNegInt(assistRaw.chambersClearedAfterHint, 100_000),
+    chambersClearedAfterGuide: safeNonNegInt(assistRaw.chambersClearedAfterGuide, 100_000),
+    previouslyBypassedChambersCleared: safeNonNegInt(assistRaw.previouslyBypassedChambersCleared, 100_000),
+    assistedFreeChaptersCleared: Array.isArray(assistRaw.assistedFreeChaptersCleared)
+      ? Array.from(new Set(assistRaw.assistedFreeChaptersCleared.filter((c) => typeof c === 'string' && c.length <= 40))).slice(0, 40)
+      : [],
+  };
 
   const unlockedAchievements = {};
   if (raw.unlockedAchievements && typeof raw.unlockedAchievements === 'object') {
@@ -366,6 +418,8 @@ export function sanitizeRawSave(raw, walletBalance = 0) {
     unlockedAchievements,
     leaderboard,
     stats,
+    chamberAssistance,
+    assistanceStats,
     dailyCompletedDates,
     lastPlayedLevelId:
       typeof raw.lastPlayedLevelId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.lastPlayedLevelId)
@@ -383,6 +437,59 @@ export function mergeAfterimageSaves(cloudRaw, incomingRaw, authoritativeWalletB
   const a = sanitizeRawSave(cloudRaw, authoritativeWalletBalance);
   const b = sanitizeRawSave(incomingRaw, authoritativeWalletBalance);
   const incomingIsNewer = b.updatedAt >= a.updatedAt;
+
+  // Monotonic union of permanent Temporal Assistance entitlements (purchases never vanish).
+  const chamberAssistance = {};
+  for (const key of new Set([
+    ...Object.keys(a.chamberAssistance ?? {}),
+    ...Object.keys(b.chamberAssistance ?? {}),
+  ])) {
+    const ra = (a.chamberAssistance ?? {})[key];
+    const rb = (b.chamberAssistance ?? {})[key];
+    if (!ra) {
+      chamberAssistance[key] = rb;
+      continue;
+    }
+    if (!rb) {
+      chamberAssistance[key] = ra;
+      continue;
+    }
+    chamberAssistance[key] = {
+      hintOwned: ra.hintOwned || rb.hintOwned,
+      guideOwned: ra.guideOwned || rb.guideOwned,
+      guideWatched: ra.guideWatched || rb.guideWatched,
+      hintPaid: Math.max(ra.hintPaid ?? 0, rb.hintPaid ?? 0),
+      guidePaid: Math.max(ra.guidePaid ?? 0, rb.guidePaid ?? 0),
+      guideStepReached: Math.max(ra.guideStepReached ?? 0, rb.guideStepReached ?? 0),
+      updatedAt: Math.max(ra.updatedAt ?? 0, rb.updatedAt ?? 0),
+    };
+  }
+  const sa = a.assistanceStats ?? {};
+  const sb = b.assistanceStats ?? {};
+  const assistanceStats = {
+    hintsPurchased: Math.max(sa.hintsPurchased ?? 0, sb.hintsPurchased ?? 0),
+    guidesPurchased: Math.max(sa.guidesPurchased ?? 0, sb.guidesPurchased ?? 0),
+    guidesWatched: Math.max(sa.guidesWatched ?? 0, sb.guidesWatched ?? 0),
+    bypassesPurchased: Math.max(sa.bypassesPurchased ?? 0, sb.bypassesPurchased ?? 0),
+    chambersClearedAfterHint: Math.max(
+      sa.chambersClearedAfterHint ?? 0,
+      sb.chambersClearedAfterHint ?? 0
+    ),
+    chambersClearedAfterGuide: Math.max(
+      sa.chambersClearedAfterGuide ?? 0,
+      sb.chambersClearedAfterGuide ?? 0
+    ),
+    previouslyBypassedChambersCleared: Math.max(
+      sa.previouslyBypassedChambersCleared ?? 0,
+      sb.previouslyBypassedChambersCleared ?? 0
+    ),
+    assistedFreeChaptersCleared: Array.from(
+      new Set([
+        ...(sa.assistedFreeChaptersCleared ?? []),
+        ...(sb.assistedFreeChaptersCleared ?? []),
+      ])
+    ).sort(),
+  };
 
   // Monotonic levelProgress union
   const levelProgress = { ...a.levelProgress };
@@ -406,6 +513,10 @@ export function mergeAfterimageSaves(cloudRaw, incomingRaw, authoritativeWalletB
         noConflictClear: ar.noConflictClear || br.noConflictClear,
         terminalsRead: Array.from(new Set([...ar.terminalsRead, ...br.terminalsRead])),
         lastCompletedAt: Math.max(ar.lastCompletedAt, br.lastCompletedAt),
+        attempts: Math.max(ar.attempts ?? 0, br.attempts ?? 0),
+        assistanceUnlocked: Boolean(ar.assistanceUnlocked || br.assistanceUnlocked),
+        bypassed: Boolean(ar.bypassed || br.bypassed),
+        bypassedAt: Math.max(ar.bypassedAt ?? 0, br.bypassedAt ?? 0),
       };
     }
   }
@@ -508,8 +619,36 @@ export function mergeAfterimageSaves(cloudRaw, incomingRaw, authoritativeWalletB
     unlockedAchievements,
     leaderboard,
     stats,
+    chamberAssistance,
+    assistanceStats,
     dailyCompletedDates,
     lastPlayedLevelId: incomingIsNewer ? b.lastPlayedLevelId : a.lastPlayedLevelId,
     updatedAt: Math.max(a.updatedAt, b.updatedAt, Date.now()),
   };
+}
+
+
+/**
+ * TEMPORAL ASSISTANCE — authoritative server catalog (Node API mirror).
+ * Prices are duplicated server-side on purpose; the browser never dictates them.
+ * Parity with src/data/assistanceCatalog.ts is enforced by tests.
+ */
+export const ASSISTANCE_PRICES = Object.freeze({
+  hint: 50,
+  guide: 150,
+  bypass: 350,
+});
+
+export const ASSISTANCE_GUIDE_UPGRADE_FROM_HINT = 100;
+export const ASSISTANCE_UNLOCK_ATTEMPTS = 5;
+
+export function isAssistanceProductId(value) {
+  return value === 'hint' || value === 'guide' || value === 'bypass';
+}
+
+export function getServerAssistancePrice(product, hintOwned) {
+  if (product === 'guide') {
+    return hintOwned ? ASSISTANCE_GUIDE_UPGRADE_FROM_HINT : ASSISTANCE_PRICES.guide;
+  }
+  return ASSISTANCE_PRICES[product];
 }

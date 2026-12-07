@@ -126,6 +126,12 @@ export const ACHIEVEMENT_REWARDS: Readonly<Record<string, { coins: number; xp: n
     reality_architect: { coins: 150, xp: 220 },
     master_of_dimensions: { coins: 140, xp: 200 },
     chrono_legend: { coins: 450, xp: 650 },
+    // Temporal Assistance (5 optional accessibility achievements — rewards < assistance prices)
+    temporal_student: { coins: 25, xp: 60 },
+    echo_apprentice: { coins: 20, xp: 50 },
+    knowledge_is_power: { coins: 30, xp: 70 },
+    second_chance: { coins: 35, xp: 80 },
+    independent_architect: { coins: 100, xp: 200 },
   });
 
 export const VALID_GAME_MODES = new Set([
@@ -170,6 +176,33 @@ export interface LevelProgressRecord {
   noConflictClear: boolean;
   terminalsRead: string[];
   lastCompletedAt: number;
+  /** Genuine unsuccessful attempts (server clamps to 100000, monotonic on merge). */
+  attempts: number;
+  assistanceUnlocked: boolean;
+  bypassed: boolean;
+  bypassedAt: number;
+}
+
+/** Per-chamber Temporal Assistance entitlement (permanent, server-verified). */
+export interface ChamberAssistanceRecord {
+  hintOwned: boolean;
+  guideOwned: boolean;
+  guideWatched: boolean;
+  hintPaid: number;
+  guidePaid: number;
+  guideStepReached: number;
+  updatedAt: number;
+}
+
+export interface AfterimageAssistanceStats {
+  hintsPurchased: number;
+  guidesPurchased: number;
+  guidesWatched: number;
+  bypassesPurchased: number;
+  chambersClearedAfterHint: number;
+  chambersClearedAfterGuide: number;
+  previouslyBypassedChambersCleared: number;
+  assistedFreeChaptersCleared: string[];
 }
 
 export interface LeaderboardEntryRecord {
@@ -224,6 +257,9 @@ export interface AfterimageSavePayload {
   transactions: unknown[];
   stats: AfterimageSaveStats;
   updatedAt: number;
+  /** Temporal Assistance entitlements keyed by chamber id. */
+  chamberAssistance: Record<string, ChamberAssistanceRecord>;
+  assistanceStats: AfterimageAssistanceStats;
 }
 
 export function getCosmeticSlot(itemId: string): keyof EquippedLoadout | null {
@@ -258,6 +294,17 @@ export function createEmptyAfterimageSave(walletBalance = 0): AfterimageSavePayl
     dailyCompletedDates: [],
     leaderboard: [],
     transactions: [],
+    chamberAssistance: {},
+    assistanceStats: {
+      hintsPurchased: 0,
+      guidesPurchased: 0,
+      guidesWatched: 0,
+      bypassesPurchased: 0,
+      chambersClearedAfterHint: 0,
+      chambersClearedAfterGuide: 0,
+      previouslyBypassedChambersCleared: 0,
+      assistedFreeChaptersCleared: [],
+    },
     stats: {
       totalLoopsRecorded: 0,
       totalAfterimagesSpawned: 0,
@@ -339,8 +386,42 @@ export function sanitizeRawSave(
         noConflictClear: Boolean(v.noConflictClear),
         terminalsRead: safeStrArray(v.terminalsRead, 40),
         lastCompletedAt: safeInt(v.lastCompletedAt, 9_999_999_999_999),
+        attempts: safeInt(v.attempts, 100_000),
+        assistanceUnlocked: Boolean(v.assistanceUnlocked),
+        bypassed: Boolean(v.bypassed),
+        bypassedAt: safeInt(v.bypassedAt, 9_999_999_999_999),
       };
     }
+  }
+
+  if (isPlainObject(raw.chamberAssistance)) {
+    const entries = Object.entries(raw.chamberAssistance).slice(0, 300);
+    for (const [k, v] of entries) {
+      if (!k || k.length > 80 || !isPlainObject(v)) continue;
+      base.chamberAssistance[k] = {
+        hintOwned: Boolean(v.hintOwned),
+        guideOwned: Boolean(v.guideOwned),
+        guideWatched: Boolean(v.guideWatched),
+        hintPaid: safeInt(v.hintPaid, 10_000),
+        guidePaid: safeInt(v.guidePaid, 10_000),
+        guideStepReached: safeInt(v.guideStepReached, 999),
+        updatedAt: safeInt(v.updatedAt, 9_999_999_999_999),
+      };
+    }
+  }
+
+  if (isPlainObject(raw.assistanceStats)) {
+    const st = raw.assistanceStats;
+    base.assistanceStats = {
+      hintsPurchased: safeInt(st.hintsPurchased, 100_000),
+      guidesPurchased: safeInt(st.guidesPurchased, 100_000),
+      guidesWatched: safeInt(st.guidesWatched, 100_000),
+      bypassesPurchased: safeInt(st.bypassesPurchased, 100_000),
+      chambersClearedAfterHint: safeInt(st.chambersClearedAfterHint, 100_000),
+      chambersClearedAfterGuide: safeInt(st.chambersClearedAfterGuide, 100_000),
+      previouslyBypassedChambersCleared: safeInt(st.previouslyBypassedChambersCleared, 100_000),
+      assistedFreeChaptersCleared: safeStrArray(st.assistedFreeChaptersCleared, 40),
+    };
   }
 
   if (isPlainObject(raw.unlockedAchievements)) {
@@ -514,6 +595,10 @@ export function mergeAfterimageSaves(
       noConflictClear: la.noConflictClear || lb.noConflictClear,
       terminalsRead: Array.from(new Set([...la.terminalsRead, ...lb.terminalsRead])).sort(),
       lastCompletedAt: Math.max(la.lastCompletedAt, lb.lastCompletedAt),
+      attempts: Math.max(la.attempts ?? 0, lb.attempts ?? 0),
+      assistanceUnlocked: Boolean(la.assistanceUnlocked || lb.assistanceUnlocked),
+      bypassed: Boolean(la.bypassed || lb.bypassed),
+      bypassedAt: Math.max(la.bypassedAt ?? 0, lb.bypassedAt ?? 0),
     };
   }
 
@@ -628,6 +713,109 @@ export function mergeAfterimageSaves(
         b.stats.totalReconstructions ?? 0
       ),
     },
+    chamberAssistance: mergeChamberAssistance(a.chamberAssistance, b.chamberAssistance),
+    assistanceStats: {
+      hintsPurchased: Math.max(a.assistanceStats.hintsPurchased, b.assistanceStats.hintsPurchased),
+      guidesPurchased: Math.max(
+        a.assistanceStats.guidesPurchased,
+        b.assistanceStats.guidesPurchased
+      ),
+      guidesWatched: Math.max(a.assistanceStats.guidesWatched, b.assistanceStats.guidesWatched),
+      bypassesPurchased: Math.max(
+        a.assistanceStats.bypassesPurchased,
+        b.assistanceStats.bypassesPurchased
+      ),
+      chambersClearedAfterHint: Math.max(
+        a.assistanceStats.chambersClearedAfterHint,
+        b.assistanceStats.chambersClearedAfterHint
+      ),
+      chambersClearedAfterGuide: Math.max(
+        a.assistanceStats.chambersClearedAfterGuide,
+        b.assistanceStats.chambersClearedAfterGuide
+      ),
+      previouslyBypassedChambersCleared: Math.max(
+        a.assistanceStats.previouslyBypassedChambersCleared,
+        b.assistanceStats.previouslyBypassedChambersCleared
+      ),
+      assistedFreeChaptersCleared: Array.from(
+        new Set([
+          ...a.assistanceStats.assistedFreeChaptersCleared,
+          ...b.assistanceStats.assistedFreeChaptersCleared,
+        ])
+      ).sort(),
+    },
     updatedAt: Math.max(a.updatedAt, b.updatedAt, Date.now()),
   };
+}
+
+/**
+ * Monotonic, permanent union of per-chamber assistance entitlements.
+ * Purchases are never revoked by a stale client, and totals paid only grow.
+ */
+export function mergeChamberAssistance(
+  a: Record<string, ChamberAssistanceRecord>,
+  b: Record<string, ChamberAssistanceRecord>
+): Record<string, ChamberAssistanceRecord> {
+  const out: Record<string, ChamberAssistanceRecord> = {};
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    const ra = a[key];
+    const rb = b[key];
+    if (!ra) {
+      out[key] = rb;
+      continue;
+    }
+    if (!rb) {
+      out[key] = ra;
+      continue;
+    }
+    out[key] = {
+      hintOwned: ra.hintOwned || rb.hintOwned,
+      guideOwned: ra.guideOwned || rb.guideOwned,
+      guideWatched: ra.guideWatched || rb.guideWatched,
+      hintPaid: Math.max(ra.hintPaid, rb.hintPaid),
+      guidePaid: Math.max(ra.guidePaid, rb.guidePaid),
+      guideStepReached: Math.max(ra.guideStepReached, rb.guideStepReached),
+      updatedAt: Math.max(ra.updatedAt, rb.updatedAt),
+    };
+  }
+  return out;
+}
+
+
+/**
+ * TEMPORAL ASSISTANCE — authoritative server catalog.
+ *
+ * Prices, the attempt threshold and the hint→guide upgrade credit are duplicated here
+ * deliberately: the browser is never trusted with pricing. Parity with
+ * `src/data/assistanceCatalog.ts` is enforced by tests/unit/temporalAssistance.test.ts.
+ */
+export const ASSISTANCE_PRICES: Readonly<Record<'hint' | 'guide' | 'bypass', number>> =
+  Object.freeze({
+    hint: 50,
+    guide: 150,
+    bypass: 350,
+  });
+
+export const ASSISTANCE_GUIDE_UPGRADE_FROM_HINT = 100;
+export const ASSISTANCE_UNLOCK_ATTEMPTS = 5;
+
+export type AssistanceProductId = 'hint' | 'guide' | 'bypass';
+
+export function isAssistanceProductId(value: unknown): value is AssistanceProductId {
+  return value === 'hint' || value === 'guide' || value === 'bypass';
+}
+
+/**
+ * Server-authoritative price for an assistance product, including the 50 GC hint credit.
+ * `hintOwned` must come from the server-side entitlement record, never from the request.
+ */
+export function getServerAssistancePrice(
+  product: AssistanceProductId,
+  hintOwned: boolean
+): number {
+  if (product === 'guide') {
+    return hintOwned ? ASSISTANCE_GUIDE_UPGRADE_FROM_HINT : ASSISTANCE_PRICES.guide;
+  }
+  return ASSISTANCE_PRICES[product];
 }

@@ -2452,6 +2452,20 @@ select:focus-visible {
 
 /* ---------- GlitchWorks Account, Modals & Cloud Sync UI ---------- */
 
+.status-pill--restoring {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-dim);
+  cursor: default;
+  animation: status-pill-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes status-pill-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
 .status-pill--signin {
   cursor: pointer;
   color: var(--porcelain);
@@ -2962,6 +2976,31 @@ select:focus-visible {
   font-size: 0.74rem;
   line-height: 1.48;
   color: var(--text-dim);
+}
+
+.gw-remember-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 2px 0 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.gw-remember-row input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--cyan-electric);
+  cursor: pointer;
+}
+
+.gw-remember-row input[type='checkbox']:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .gw-submit-btn {

@@ -434,4 +434,52 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     xp: 650,
     icon: 'award',
   },
+  // ---- Temporal Assistance (5 optional accessibility achievements) ----
+  // Reward values are intentionally far below assistance prices so purchasing
+  // assistance can never be farmed for net GlitchCoin profit.
+  {
+    id: 'temporal_student',
+    name: 'Temporal Student',
+    description: 'Complete a chamber after purchasing its Temporal Hint.',
+    category: 'mastery',
+    coins: 25,
+    xp: 60,
+    icon: 'sparkles',
+  },
+  {
+    id: 'echo_apprentice',
+    name: 'Echo Apprentice',
+    description: 'Watch a purchased Echo Guide demonstration inside the Replay Theatre.',
+    category: 'mastery',
+    coins: 20,
+    xp: 50,
+    icon: 'film',
+  },
+  {
+    id: 'knowledge_is_power',
+    name: 'Knowledge Is Power',
+    description: 'Genuinely complete a chamber after watching its Echo Guide.',
+    category: 'mastery',
+    coins: 30,
+    xp: 70,
+    icon: 'book',
+  },
+  {
+    id: 'second_chance',
+    name: 'Second Chance',
+    description: 'Successfully complete a chamber you had previously bypassed.',
+    category: 'mastery',
+    coins: 35,
+    xp: 80,
+    icon: 'rotate',
+  },
+  {
+    id: 'independent_architect',
+    name: 'Independent Architect',
+    description: 'Complete every chamber of an entire chapter without purchasing any assistance.',
+    category: 'mastery',
+    coins: 100,
+    xp: 200,
+    icon: 'shield',
+  },
 ];

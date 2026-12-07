@@ -57,6 +57,7 @@ export function AuthModal() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [localError, setLocalError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -87,7 +88,7 @@ export function AuthModal() {
       setLocalError('Please enter your email and password.');
       return;
     }
-    const res = await signInWithEmail({ email: email.trim(), password });
+    const res = await signInWithEmail({ email: email.trim(), password, rememberMe });
     if (res.ok) {
       setPassword('');
     }
@@ -117,6 +118,7 @@ export function AuthModal() {
       displayName: displayName.trim(),
       email: email.trim(),
       password,
+      rememberMe,
     });
     if (res.ok && res.needsConfirmation) {
       setSuccessMsg(
@@ -169,7 +171,7 @@ export function AuthModal() {
   const handleGoogle = async () => {
     setLocalError(null);
     setSuccessMsg(null);
-    await continueWithGoogle();
+    await continueWithGoogle({ rememberMe });
   };
 
   return (
@@ -347,6 +349,17 @@ export function AuthModal() {
               </div>
             </label>
 
+            <label className="gw-remember-row">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                disabled={busy}
+                data-testid="input-remember-me"
+              />
+              <span>Remember me on this device</span>
+            </label>
+
             <button
               type="submit"
               className="gw-submit-btn"
@@ -443,6 +456,17 @@ export function AuthModal() {
               Existing local guest progress stays safe — we&apos;ll offer to transfer eligible
               chambers, rewards, and GlitchCoins after signup.
             </p>
+
+            <label className="gw-remember-row">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                disabled={busy}
+                data-testid="input-remember-me-signup"
+              />
+              <span>Remember me on this device</span>
+            </label>
 
             <button
               type="submit"

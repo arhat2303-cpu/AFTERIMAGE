@@ -2,15 +2,20 @@ import { ACHIEVEMENTS, type AchievementDef } from '@/data/achievements';
 import { COSMETIC_ITEMS, getCosmeticById } from '@/data/cosmetics';
 import { SAVE_SCHEMA_VERSION } from '@/game/core/constants';
 import type {
+  ChamberAssistanceState,
   GraphicsPreset,
   KeyBindings,
+  LevelProgressRecord,
   LocalLeaderboardEntry,
   MouseDragMode,
   PointerLockMode,
   SaveData,
   SettingsData,
 } from '@/game/core/types';
+import { sanitizeAssistanceStats } from '@/game/assistance/assistanceEngine';
 import { clamp } from '@/utils/math';
+
+export { sanitizeAssistanceStats };
 
 export const SAVE_STORAGE_KEY = 'afterimage_save_v1';
 export const SETTINGS_STORAGE_KEY = 'afterimage_settings_v1';
@@ -222,10 +227,7 @@ export function sanitizeSaveData(raw: unknown): SaveData {
     titleId: owned.has(eq.titleId) ? eq.titleId : defaults.equipped.titleId,
   };
 
-  const levelProgress =
-    o.levelProgress && typeof o.levelProgress === 'object' && !Array.isArray(o.levelProgress)
-      ? o.levelProgress
-      : {};
+  const levelProgress = sanitizeLevelProgressMap(o.levelProgress);
 
   const unlockedAchievements: Record<string, number> = {};
   if (o.unlockedAchievements && typeof o.unlockedAchievements === 'object') {
@@ -272,7 +274,100 @@ export function sanitizeSaveData(raw: unknown): SaveData {
     lastPlayedLevelId:
       typeof o.lastPlayedLevelId === 'string' ? o.lastPlayedLevelId : defaults.lastPlayedLevelId,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : Date.now(),
+    chamberAssistance: sanitizeChamberAssistanceMap(o.chamberAssistance),
+    assistanceStats: sanitizeAssistanceStats(o.assistanceStats),
   };
+}
+
+const MAX_PROGRESS_RECORDS = 300;
+const MAX_ASSISTANCE_RECORDS = 300;
+const MAX_TERMINALS_PER_RECORD = 40;
+
+/** Hardened level-progress map: bounded keys, typed fields, attempt/bypass metadata preserved. */
+export function sanitizeLevelProgressMap(raw: unknown): Record<string, LevelProgressRecord> {
+  const out: Record<string, LevelProgressRecord> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [levelId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= MAX_PROGRESS_RECORDS) break;
+    if (typeof levelId !== 'string' || levelId.length === 0 || levelId.length > 80) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const r = value as Partial<LevelProgressRecord>;
+    const intOr = (v: unknown, fallback = 0) =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback;
+    const terminalsRead = Array.isArray(r.terminalsRead)
+      ? Array.from(
+          new Set(r.terminalsRead.filter((t): t is string => typeof t === 'string'))
+        ).slice(0, MAX_TERMINALS_PER_RECORD)
+      : [];
+    const rec: LevelProgressRecord = {
+      levelId,
+      completed: Boolean(r.completed),
+      stars: Math.min(3, intOr(r.stars)),
+      bestTimelines: Math.min(999, intOr(r.bestTimelines)),
+      bestTimeSeconds: intOr(r.bestTimeSeconds),
+      completions: Math.min(100000, intOr(r.completions)),
+      noConflictClear: Boolean(r.noConflictClear),
+      terminalsRead,
+      lastCompletedAt: intOr(r.lastCompletedAt),
+      attempts: Math.min(100000, intOr(r.attempts)),
+      assistanceUnlocked: Boolean(r.assistanceUnlocked),
+      ...(typeof r.bestSpeedrunMs === 'number' && Number.isFinite(r.bestSpeedrunMs)
+        ? { bestSpeedrunMs: Math.max(0, Math.floor(r.bestSpeedrunMs)) }
+        : {}),
+      ...(r.bypassed ? { bypassed: true, bypassedAt: intOr(r.bypassedAt) } : {}),
+    };
+    out[levelId] = rec;
+    count += 1;
+  }
+  return out;
+}
+
+/** Hardened per-chamber assistance entitlement map (bounded, typed, monotonic-safe). */
+export function sanitizeChamberAssistanceMap(
+  raw: unknown
+): Record<string, ChamberAssistanceState> {
+  const out: Record<string, ChamberAssistanceState> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [levelId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= MAX_ASSISTANCE_RECORDS) break;
+    if (typeof levelId !== 'string' || levelId.length === 0 || levelId.length > 80) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const c = value as Partial<ChamberAssistanceState>;
+    const ts = (v: unknown) =>
+      typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined;
+    const entry: ChamberAssistanceState = {
+      hintOwned: Boolean(c.hintOwned),
+      guideOwned: Boolean(c.guideOwned),
+      ...(ts(c.hintPurchasedAt) ? { hintPurchasedAt: ts(c.hintPurchasedAt) } : {}),
+      ...(ts(c.guidePurchasedAt) ? { guidePurchasedAt: ts(c.guidePurchasedAt) } : {}),
+      ...(ts(c.guideStepReached) !== undefined
+        ? { guideStepReached: Math.min(999, ts(c.guideStepReached) ?? 0) }
+        : {}),
+      ...(ts(c.hintPaid) !== undefined ? { hintPaid: Math.min(10000, ts(c.hintPaid) ?? 0) } : {}),
+      ...(ts(c.guidePaid) !== undefined ? { guidePaid: Math.min(10000, ts(c.guidePaid) ?? 0) } : {}),
+      ...(c.hintUsedWhileCompleting ? { hintUsedWhileCompleting: true } : {}),
+      ...(c.guideWatched ? { guideWatched: true } : {}),
+      ...(ts(c.guideWatchedAt) ? { guideWatchedAt: ts(c.guideWatchedAt) } : {}),
+      ...(c.clearedAfterGuide ? { clearedAfterGuide: true } : {}),
+      ...(c.reClearedAfterBypass ? { reClearedAfterBypass: true } : {}),
+    };
+    // Drop fully empty entries to keep saves small.
+    if (
+      !entry.hintOwned &&
+      !entry.guideOwned &&
+      !entry.guideWatched &&
+      !entry.hintUsedWhileCompleting &&
+      !entry.clearedAfterGuide &&
+      !entry.reClearedAfterBypass
+    ) {
+      continue;
+    }
+    out[levelId] = entry;
+    count += 1;
+  }
+  return out;
 }
 
 export function sanitizeSettingsData(raw: unknown): SettingsData {
@@ -560,6 +655,13 @@ export function evaluateAchievements(
     reality_architect: (s.totalTemporalLocks ?? 0) + (s.totalReconstructions ?? 0) >= 6,
     master_of_dimensions: (s.totalMirrorsRotated ?? 0) >= 8,
     chrono_legend: totalStars >= 100,
+
+    // Temporal Assistance (5 accessibility achievements — optional, never punitive)
+    temporal_student: (save.assistanceStats?.chambersClearedAfterHint ?? 0) >= 1,
+    echo_apprentice: (save.assistanceStats?.guidesWatched ?? 0) >= 1,
+    knowledge_is_power: (save.assistanceStats?.chambersClearedAfterGuide ?? 0) >= 1,
+    second_chance: (save.assistanceStats?.previouslyBypassedChambersCleared ?? 0) >= 1,
+    independent_architect: (save.assistanceStats?.assistedFreeChaptersCleared?.length ?? 0) >= 1,
   };
 
   // Exclusive world & chapter completion cosmetic grants (once-only, free!)
@@ -613,6 +715,29 @@ export function evaluateAchievements(
     newlyUnlocked,
     newlyUnlockedCosmetics,
   };
+}
+
+/**
+ * Pure single-achievement predicate used by assistance bookkeeping and tests.
+ * Mirrors the exact conditions inside `evaluateAchievements` (single source of truth for
+ * the five Temporal Assistance achievements) without mutating the save.
+ */
+export function checkAchievementCondition(save: SaveData, achievementId: string): boolean {
+  const stats = save.assistanceStats;
+  switch (achievementId) {
+    case 'temporal_student':
+      return (stats?.chambersClearedAfterHint ?? 0) >= 1;
+    case 'echo_apprentice':
+      return (stats?.guidesWatched ?? 0) >= 1;
+    case 'knowledge_is_power':
+      return (stats?.chambersClearedAfterGuide ?? 0) >= 1;
+    case 'second_chance':
+      return (stats?.previouslyBypassedChambersCleared ?? 0) >= 1;
+    case 'independent_architect':
+      return (stats?.assistedFreeChaptersCleared?.length ?? 0) >= 1;
+    default:
+      return Boolean(save.unlockedAchievements[achievementId]);
+  }
 }
 
 /**

@@ -21,6 +21,7 @@ import { sanitizeSaveData } from '@/storage/saveSystem';
 import { ApiError } from './apiProvider';
 import {
   GLITCHWORKS_GAME_ID,
+  type AssistancePurchaseResult,
   type AuthBackendConfig,
   type AuthCallbackEvent,
   type CloudAccountProvider,
@@ -73,6 +74,100 @@ function friendlyIdentityError(err: unknown, fallback: string): string {
     if (msg) return msg;
   }
   return fallback;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Persistent session cookies (root-cause fix for "signed out after browser restart")
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// @netlify/identity v2 persists the GoTrue session in localStorage (`gotrue.user`),
+// which survives browser restarts. However, it writes the `nf_jwt` / `nf_refresh`
+// cookies WITHOUT an `Expires`/`Max-Age` attribute — i.e. as *session* cookies that
+// every browser deletes when it closes.
+//
+// On the next launch, `getUser()` finds the localStorage session but, finding no
+// `nf_jwt` cookie, calls `clearSession()` and returns null — wiping the still-valid
+// refresh token and signing the player out.
+//
+// The cookies are intentionally JS-readable (`httpOnly: false`) in @netlify/identity,
+// so we can legitimately re-issue them as persistent cookies (30-day Max-Age) from the
+// localStorage session BEFORE `getUser()` runs. The access token itself still expires
+// after ~1h and is transparently refreshed via the refresh token; only the cookie
+// lifetime changes. No passwords or extra tokens are stored anywhere new.
+
+const GOTRUE_STORAGE_KEY = 'gotrue.user';
+const NF_JWT_COOKIE = 'nf_jwt';
+const NF_REFRESH_COOKIE = 'nf_refresh';
+const REMEMBER_ME_COOKIE = 'afterimage_remember_me';
+/** 30 days — matches the GoTrue refresh-token lifetime and the local API session TTL. */
+const PERSISTENT_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
+
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const match = new RegExp(`(?:^|; )${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=([^;]*)`).exec(
+    document.cookie
+  );
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function writeCookie(name: string, value: string, maxAgeSeconds: number | null): void {
+  if (typeof document === 'undefined') return;
+  const parts = [`${name}=${encodeURIComponent(value)}`, 'path=/', 'secure', 'samesite=lax'];
+  if (maxAgeSeconds !== null) parts.push(`max-age=${Math.max(0, Math.floor(maxAgeSeconds))}`);
+  try {
+    document.cookie = parts.join('; ');
+  } catch {
+    // ignore inside restricted frames
+  }
+}
+
+function deleteCookie(name: string): void {
+  writeCookie(name, '', 0);
+}
+
+/** "Remember me on this device" preference (default: on). Stored as a plain,
+ *  non-sensitive preference cookie so it survives the OAuth redirect round-trip. */
+export function readRememberMePreference(): boolean {
+  return readCookie(REMEMBER_ME_COOKIE) !== '0';
+}
+
+export function writeRememberMePreference(rememberMe: boolean): void {
+  writeCookie(REMEMBER_ME_COOKIE, rememberMe ? '1' : '0', PERSISTENT_COOKIE_MAX_AGE);
+}
+
+/**
+ * Re-issues the `nf_jwt` / `nf_refresh` cookies as persistent (30-day) cookies from the
+ * GoTrue session stored in localStorage. Must run BEFORE `getUser()` so the library's
+ * cookie gate passes after a browser restart. No-op when "Remember me" is off (the
+ * library's session cookies then correctly end the session with the browser) or when
+ * there is no local session.
+ */
+export function ensurePersistentAuthCookies(): void {
+  if (typeof window === 'undefined') return;
+  if (!readRememberMePreference()) return;
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(GOTRUE_STORAGE_KEY);
+  } catch {
+    return;
+  }
+  if (!raw) return;
+  let details: { access_token?: string; refresh_token?: string } | null = null;
+  try {
+    details = JSON.parse(raw) as { access_token?: string; refresh_token?: string };
+  } catch {
+    return;
+  }
+  if (!details?.access_token) return;
+  writeCookie(NF_JWT_COOKIE, details.access_token, PERSISTENT_COOKIE_MAX_AGE);
+  if (details.refresh_token) {
+    writeCookie(NF_REFRESH_COOKIE, details.refresh_token, PERSISTENT_COOKIE_MAX_AGE);
+  }
 }
 
 /**
@@ -148,6 +243,8 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
     if (typeof window === 'undefined') return null;
     try {
       const result = await handleAuthCallback();
+      // OAuth/confirmation/recovery callbacks establish a session — make it persistent.
+      ensurePersistentAuthCookies();
       if (!result) return null;
       return {
         type: result.type,
@@ -208,6 +305,9 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
   }
 
   async getSession(gameId = GLITCHWORKS_GAME_ID): Promise<SessionPayload> {
+    // Re-issue persistent auth cookies from the localStorage session BEFORE getUser()
+    // runs its cookie gate — this is what makes the session survive browser restarts.
+    ensurePersistentAuthCookies();
     const idUser = await getUser();
     if (!idUser) {
       return { authenticated: false, user: null, save: null, revision: 0 };
@@ -233,10 +333,26 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
     };
   }
 
+  /**
+   * Locally-verified Identity user without any network call. Used only to restore an
+   * offline session from the on-device cache when the cloud backend is unreachable.
+   */
+  async getIdentityUser(): Promise<{ id: string; email: string; displayName: string } | null> {
+    ensurePersistentAuthCookies();
+    const idUser = await getUser().catch(() => null);
+    if (!idUser) return null;
+    return {
+      id: idUser.id,
+      email: idUser.email ?? '',
+      displayName: idUser.name ?? idUser.email ?? 'Player',
+    };
+  }
+
   async signUpWithEmail(input: {
     email: string;
     password: string;
     displayName: string;
+    rememberMe?: boolean;
   }): Promise<SessionPayload> {
     if (!this.identityAvailable) {
       throw new Error(
@@ -270,6 +386,8 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
     }
 
     // Auto-confirmed: load/create profile + save in Netlify Database
+    writeRememberMePreference(input.rememberMe !== false);
+    ensurePersistentAuthCookies();
     const session = await this.getSession(GLITCHWORKS_GAME_ID);
     if (!session.authenticated) {
       // Some Identity setups confirm immediately without issuing cookie until login()
@@ -279,7 +397,11 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
     return session;
   }
 
-  async signInWithEmail(input: { email: string; password: string }): Promise<SessionPayload> {
+  async signInWithEmail(input: {
+    email: string;
+    password: string;
+    rememberMe?: boolean;
+  }): Promise<SessionPayload> {
     if (!this.identityAvailable) {
       throw new Error(
         'Netlify Identity is not enabled on this deployment yet. Local guest gameplay remains available.'
@@ -291,6 +413,8 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
       throw new Error(friendlyIdentityError(err, 'Invalid email or password.'));
     }
 
+    writeRememberMePreference(input.rememberMe !== false);
+    ensurePersistentAuthCookies();
     const session = await this.getSession(GLITCHWORKS_GAME_ID);
     if (!session.authenticated || !session.user) {
       throw new Error(
@@ -300,7 +424,9 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
     return session;
   }
 
-  async startGoogleSignIn(): Promise<{ redirected: boolean; message?: string }> {
+  async startGoogleSignIn(input?: {
+    rememberMe?: boolean;
+  }): Promise<{ redirected: boolean; message?: string }> {
     if (!this.identityAvailable) {
       return {
         redirected: false,
@@ -314,6 +440,8 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
           'Google Sign-In is not enabled yet. In Netlify Dashboard go to Identity → Registration → External providers → Add Google (no external OAuth app required), or sign in with email below.',
       };
     }
+    // Persist the preference BEFORE the redirect so the returned session honors it.
+    writeRememberMePreference(input?.rememberMe !== false);
     try {
       oauthLogin('google');
       return { redirected: true };
@@ -331,6 +459,9 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
     } catch {
       // Cookies are cleared by @netlify/identity even when network request fails
     }
+    deleteCookie(REMEMBER_ME_COOKIE);
+    deleteCookie(NF_JWT_COOKIE);
+    deleteCookie(NF_REFRESH_COOKIE);
   }
 
   async requestPasswordReset(email: string): Promise<{
@@ -462,6 +593,63 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
     }
   }
 
+  /**
+   * Authoritative Temporal Assistance purchase.
+   * The server re-derives the price, eligibility and entitlement state; the browser only
+   * supplies which chamber and which product. Never charges twice.
+   */
+  async purchaseAssistance(
+    levelId: string,
+    product: 'hint' | 'guide' | 'bypass',
+    gameId = GLITCHWORKS_GAME_ID
+  ): Promise<AssistancePurchaseResult> {
+    try {
+      const res = await this.apiRequest<AssistancePurchaseResult & { save?: unknown }>(
+        '/api/assistance/purchase',
+        {
+          method: 'POST',
+          body: JSON.stringify({ gameId, levelId, product }),
+        }
+      );
+      return {
+        ...res,
+        ok: Boolean(res.ok),
+        walletBalance: Number(res.walletBalance ?? 0),
+        pricePaid: res.pricePaid === undefined ? undefined : Number(res.pricePaid),
+        save: res.save ? sanitizeSaveData(res.save) : undefined,
+      };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const data = (err.data ?? {}) as Record<string, unknown>;
+        if (err.status === 409 && err.code === 'INSUFFICIENT_FUNDS') {
+          return {
+            ok: false,
+            code: 'INSUFFICIENT_FUNDS',
+            walletBalance: Number(data.walletBalance ?? 0),
+            error: err.message,
+          };
+        }
+        if (err.status === 403) {
+          return {
+            ok: false,
+            code: 'NOT_ELIGIBLE',
+            walletBalance: Number(data.walletBalance ?? 0),
+            attempts: Number(data.attempts ?? 0),
+            requiredAttempts: Number(data.requiredAttempts ?? 5),
+            error: err.message,
+          };
+        }
+        return {
+          ok: false,
+          code: 'ERROR',
+          walletBalance: 0,
+          error: err.message,
+        };
+      }
+      throw err;
+    }
+  }
+
   async fetchSave(gameId = GLITCHWORKS_GAME_ID): Promise<SaveSyncResult> {
     const res = await this.apiRequest<SaveSyncResult & { save: unknown }>(
       `/api/sync/save?gameId=${encodeURIComponent(gameId)}`,
@@ -535,6 +723,11 @@ export class NetlifyCloudProvider implements CloudAccountProvider {
       if (event === AUTH_EVENTS.RECOVERY) cb('PASSWORD_RECOVERY');
       else if (event === AUTH_EVENTS.LOGOUT) cb('SIGNED_OUT');
       else if (event === AUTH_EVENTS.LOGIN) cb('SIGNED_IN');
+      // Keep the auth cookies persistent across browser restarts after every
+      // login / token refresh (the library writes them as session cookies).
+      if (event === AUTH_EVENTS.LOGIN || event === AUTH_EVENTS.TOKEN_REFRESH) {
+        ensurePersistentAuthCookies();
+      }
     });
   }
 

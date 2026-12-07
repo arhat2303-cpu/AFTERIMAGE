@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import {
   ACHIEVEMENT_REWARDS,
+  ASSISTANCE_PRICES,
+  ASSISTANCE_UNLOCK_ATTEMPTS,
   COSMETIC_PRICES,
   DEFAULT_GAME_ID,
   REWARD_CONSTANTS,
@@ -8,12 +10,62 @@ import {
   VALID_GAME_MODES,
   createEmptyAfterimageSave,
   getCosmeticSlot,
+  getServerAssistancePrice,
+  isAssistanceProductId,
   mergeAfterimageSaves,
   sanitizeRawSave,
 } from './catalog.mjs';
 import { runInTransaction } from './db.mjs';
 
 const SESSION_COOKIE_NAME = 'gw_session';
+
+/**
+ * Campaign chamber ids (mirrors netlify/database/migrations/.../gw_chamber_catalog and
+ * src/data/campaignRegistry.ts). Used to reject Temporal Assistance purchases for
+ * non-campaign levels (sandbox, daily, custom, infinite factory, replays).
+ */
+const CAMPAIGN_LEVEL_IDS = new Set([
+  'lvl_01_first_echo',
+  'lvl_02_double_take',
+  'lvl_03_perfect_timing',
+  'lvl_04_the_courier',
+  'lvl_05_sky_bridge',
+  'lvl_06_assembly_line',
+  'lvl_07_synchronization',
+  'lvl_08_power_grid',
+  'lvl_09_city_within',
+  'lvl_10_final_loop',
+  'lvl_11_parity_shift',
+  'lvl_12_vertical_echo',
+  'lvl_13_resonance_lock',
+  'lvl_14_inverted_vault',
+  'lvl_15_prism_crossing',
+  'lvl_16_twin_refiners',
+  'lvl_17_split_relay',
+  'lvl_18_skyline_expansion',
+  'lvl_19_harmonic_cascade',
+  'lvl_20_second_sixty_one',
+  'lvl_21_gravity_shift',
+  'lvl_22_suspended_reality',
+  'lvl_23_inverted_protocol',
+  'lvl_24_gravity_convergence',
+  'lvl_25_energy_transfer',
+  'lvl_26_reactor_sequence',
+  'lvl_27_temporal_assembly',
+  'lvl_28_critical_synchronization',
+  'lvl_29_mirror_circuit',
+  'lvl_30_phase_walker',
+  'lvl_31_parallel_pathways',
+  'lvl_32_quantum_entanglement',
+  'lvl_33_lost_memory',
+  'lvl_34_reconstruction',
+  'lvl_35_the_forgotten_sequence',
+  'lvl_36_archive_restoration',
+  'lvl_37_temporal_lock',
+  'lvl_38_echo_network',
+  'lvl_39_reality_collapse',
+  'lvl_40_the_nexus_beyond',
+]);
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -79,10 +131,20 @@ function formatSessionCookie(token, maxAgeSeconds, secure) {
     'HttpOnly',
     'SameSite=Lax',
     'Path=/',
-    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
   ];
+  // A null Max-Age produces a browser-session cookie ("Remember me" unchecked):
+  // the session ends when the browser closes instead of after 30 days.
+  if (maxAgeSeconds !== null && maxAgeSeconds !== undefined) {
+    parts.push(`Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`);
+  }
   if (secure) parts.push('Secure');
   return parts.join('; ');
+}
+
+/** Cookie lifetime for a fresh login/register: 30 days, or a session cookie when the
+ *  player explicitly opted out of "Remember me on this device". */
+function sessionCookieMaxAge(body) {
+  return body?.rememberMe === false ? null : SESSION_TTL_MS / 1000;
 }
 
 function sanitizeDisplayName(input, fallbackEmail) {
@@ -488,7 +550,7 @@ export function createGlitchWorksApi(db, options = {}) {
           revision: saveState.revision,
           updatedAt: saveState.updatedAt,
         },
-        { 'Set-Cookie': formatSessionCookie(rawToken, SESSION_TTL_MS / 1000, isSecureReq(req)) }
+        { 'Set-Cookie': formatSessionCookie(rawToken, sessionCookieMaxAge(body), isSecureReq(req)) }
       );
     }
 
@@ -522,7 +584,7 @@ export function createGlitchWorksApi(db, options = {}) {
           revision: saveState.revision,
           updatedAt: saveState.updatedAt,
         },
-        { 'Set-Cookie': formatSessionCookie(rawToken, SESSION_TTL_MS / 1000, isSecureReq(req)) }
+        { 'Set-Cookie': formatSessionCookie(rawToken, sessionCookieMaxAge(body), isSecureReq(req)) }
       );
     }
 
@@ -1092,6 +1154,200 @@ export function createGlitchWorksApi(db, options = {}) {
           status: 200,
           ok: true,
           alreadyOwned: false,
+          pricePaid: price,
+          walletBalance: nextBalance,
+          save: nextSave,
+          revision: nextRevision,
+        };
+      });
+
+      if (result.error) return jsonResponse(result.status, result);
+      return jsonResponse(200, result);
+    }
+
+    // ── Atomic Server-Authoritative Temporal Assistance Purchase ────────────
+    // Identity is already verified above; chamber ids are validated against the campaign
+    // registry, eligibility (5 genuine attempts) is read from the server save, and the charge
+    // is written once inside a transaction under a unique idempotency key.
+    if (method === 'POST' && pathname === '/api/assistance/purchase') {
+      const gameId = normalizeGameId(body.gameId);
+      if (!gameId) return jsonResponse(400, { error: 'Invalid gameId.' });
+      const levelId = String(body.levelId || '').trim();
+      const product = body.product;
+      if (!levelId || levelId.length > 80) return jsonResponse(400, { error: 'levelId is required.' });
+      if (!isAssistanceProductId(product)) {
+        return jsonResponse(400, { error: 'Unknown assistance product.' });
+      }
+      if (!CAMPAIGN_LEVEL_IDS.has(levelId)) {
+        return jsonResponse(400, { error: 'Unknown campaign chamber.' });
+      }
+
+      const result = runInTransaction(db, () => {
+        const userRow = db.prepare('SELECT wallet_balance FROM gw_users WHERE id = ?').get(auth.user.id);
+        const curBalance = Number(userRow.wallet_balance) || 0;
+        const state = loadOrCreateSaveRow(db, auth.user.id, gameId, curBalance);
+        const save = state.save;
+        const progress = save.levelProgress?.[levelId];
+        const assist = save.chamberAssistance?.[levelId] ?? {
+          hintOwned: false,
+          guideOwned: false,
+          guideWatched: false,
+          hintPaid: 0,
+          guidePaid: 0,
+          guideStepReached: 0,
+          updatedAt: 0,
+        };
+
+        if (progress?.completed && product !== 'guide') {
+          return {
+            status: 200,
+            ok: false,
+            alreadyOwned: true,
+            code: 'ALREADY_COMPLETED',
+            walletBalance: curBalance,
+            save,
+            revision: state.revision,
+          };
+        }
+        const ownedNow =
+          (product === 'hint' && assist.hintOwned) ||
+          (product === 'guide' && assist.guideOwned) ||
+          (product === 'bypass' && progress?.bypassed);
+        if (ownedNow) {
+          return {
+            status: 200,
+            ok: true,
+            alreadyOwned: true,
+            code: 'ALREADY_OWNED',
+            walletBalance: curBalance,
+            save,
+            revision: state.revision,
+          };
+        }
+
+        const attempts = Math.min(100_000, Number(progress?.attempts) || 0);
+        const unlocked =
+          Boolean(progress?.assistanceUnlocked) || attempts >= ASSISTANCE_UNLOCK_ATTEMPTS;
+        if (!unlocked) {
+          return {
+            status: 403,
+            error: `Temporal Assistance unlocks after ${ASSISTANCE_UNLOCK_ATTEMPTS} genuine unsuccessful attempts.`,
+            code: 'NOT_ELIGIBLE',
+            attempts,
+            requiredAttempts: ASSISTANCE_UNLOCK_ATTEMPTS,
+          };
+        }
+
+        const price = getServerAssistancePrice(product, assist.hintOwned);
+        if (curBalance < price) {
+          return {
+            status: 409,
+            error: 'Insufficient GlitchCoins.',
+            code: 'INSUFFICIENT_FUNDS',
+            walletBalance: curBalance,
+            price,
+          };
+        }
+
+        const now = Date.now();
+        const nextBalance = curBalance - price;
+        const idemKey = `ai_${product}:${auth.user.id}:${gameId}:${levelId}`;
+
+        if (price > 0) {
+          db.prepare('UPDATE gw_users SET wallet_balance = ?, updated_at = ? WHERE id = ?').run(
+            nextBalance,
+            now,
+            auth.user.id
+          );
+          const inserted = db
+            .prepare(
+              `INSERT OR IGNORE INTO gw_wallet_ledger
+                 (id, user_id, game_id, delta, balance_after, reason, ref_id, idempotency_key, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .run(
+              makeId('tx'),
+              auth.user.id,
+              gameId,
+              -price,
+              nextBalance,
+              `assistance:${product}`,
+              levelId,
+              idemKey,
+              now
+            );
+          if (Number(inserted.changes) === 0) {
+            // Duplicate request for an already-recorded transaction: never double-charge.
+            db.prepare('UPDATE gw_users SET wallet_balance = ?, updated_at = ? WHERE id = ?').run(
+              curBalance,
+              now,
+              auth.user.id
+            );
+            return {
+              status: 200,
+              ok: true,
+              alreadyOwned: true,
+              code: 'DUPLICATE_PURCHASE',
+              walletBalance: curBalance,
+              save,
+              revision: state.revision,
+            };
+          }
+        }
+
+        const nextAssist = { ...assist };
+        const nextStats = { ...(save.assistanceStats ?? {}) };
+        const nextProgress = { ...(save.levelProgress ?? {}) };
+        if (product === 'hint') {
+          nextAssist.hintOwned = true;
+          nextAssist.hintPaid = ASSISTANCE_PRICES.hint;
+          nextStats.hintsPurchased = (nextStats.hintsPurchased ?? 0) + 1;
+        } else if (product === 'guide') {
+          nextAssist.guideOwned = true;
+          nextAssist.guidePaid = ASSISTANCE_PRICES.guide;
+          nextStats.guidesPurchased = (nextStats.guidesPurchased ?? 0) + 1;
+        } else {
+          nextStats.bypassesPurchased = (nextStats.bypassesPurchased ?? 0) + 1;
+          nextProgress[levelId] = {
+            ...(progress ?? {
+              levelId,
+              completed: false,
+              stars: 0,
+              bestTimelines: 0,
+              bestTimeSeconds: 0,
+              completions: 0,
+              noConflictClear: false,
+              terminalsRead: [],
+              lastCompletedAt: 0,
+            }),
+            completed: Boolean(progress?.completed),
+            stars: progress?.completed ? progress.stars : 0,
+            bypassed: true,
+            bypassedAt: now,
+            assistanceUnlocked: true,
+          };
+        }
+        nextAssist.updatedAt = now;
+
+        const nextSave = {
+          ...save,
+          glitchCoins: nextBalance,
+          levelProgress: nextProgress,
+          chamberAssistance: { ...(save.chamberAssistance ?? {}), [levelId]: nextAssist },
+          assistanceStats: nextStats,
+          updatedAt: now,
+        };
+        const nextRevision = state.revision + 1;
+        db.prepare(
+          'UPDATE gw_game_saves SET revision = ?, save_json = ?, updated_at = ? WHERE user_id = ? AND game_id = ?'
+        ).run(nextRevision, JSON.stringify(nextSave), now, auth.user.id, gameId);
+
+        return {
+          status: 200,
+          ok: true,
+          alreadyOwned: false,
+          product,
+          levelId,
           pricePaid: price,
           walletBalance: nextBalance,
           save: nextSave,

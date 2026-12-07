@@ -15,6 +15,17 @@ import type {
   TimelineRecording,
   WorldHudSnapshot,
 } from '@/game/core/types';
+import type { AssistanceProductId } from '@/data/assistanceCatalog';
+import {
+  getAssistanceEligibility,
+  purchaseAssistance,
+  recordAssistanceOnCompletion,
+  recordGuideWatched,
+  evaluateChamberAttempt,
+  type AssistanceEligibility,
+  type PurchaseOutcome,
+} from '@/game/assistance/assistanceEngine';
+import { getGuideDemonstration } from '@/game/assistance/guideRegistry';
 import { CAMPAIGN_LEVELS } from '@/game/levels/campaignLevels';
 import {
   generateDailyLoopLevel,
@@ -25,6 +36,7 @@ import {
 } from '@/game/levels/specialLevels';
 import { soundEngine } from '@/game/audio/soundEngine';
 import { getCloudSyncHooks } from '@/services/syncBridge';
+import { useAccountStore } from '@/state/useAccountStore';
 import {
   deleteCustomLevelFromDb,
   deleteReplayFromDb,
@@ -105,6 +117,13 @@ interface AppStore {
   selectedTimelineId: string | null;
   scrubTick: number;
   resetBanner: string | null;
+
+  // Temporal Assistance UI slice
+  assistanceOpen: boolean;
+  /** Chamber whose Echo Guide is open in the full-screen guide player. */
+  activeGuideLevelId: string | null;
+  /** Chambers the auto-prompt already appeared for this session (never nags twice). */
+  assistancePrompted: Record<string, boolean>;
 
   // Notifications
   toasts: ToastNotice[];
@@ -189,6 +208,21 @@ interface AppStore {
   dismissToast: (id: string) => void;
   showAura: (speaker: string, text: string, durationMs?: number) => void;
   clearAura: () => void;
+
+  // Temporal Assistance
+  openAssistance: (auto?: boolean) => void;
+  closeAssistance: () => void;
+  getAssistanceEligibility: (levelId: string) => AssistanceEligibility;
+  recordChamberAttempt: (payload: {
+    levelId: string;
+    afterimagesCreated: number;
+    ticksPlayed: number;
+    restarted: boolean;
+  }) => { counted: boolean; justUnlocked: boolean; attempts: number };
+  buyAssistance: (product: AssistanceProductId, levelId?: string) => PurchaseOutcome | null;
+  markGuideWatched: (levelId: string, stepReached?: number) => void;
+  openEchoGuide: (levelId: string) => void;
+  closeEchoGuide: () => void;
 }
 
 const initialSettings = loadSettingsFromStorage();
@@ -288,6 +322,10 @@ export const useAppStore = create<AppStore>((set, get) => {
     selectedTimelineId: null,
     scrubTick: 0,
     resetBanner: null,
+
+    assistanceOpen: false,
+    activeGuideLevelId: null,
+    assistancePrompted: {},
 
     toasts: [],
     auraSubtitle: null,
@@ -806,7 +844,17 @@ export const useAppStore = create<AppStore>((set, get) => {
         syncHooks.onLeaderboardRecorded(lbEntry);
       }
 
-      const achResult = applySaveAndAchievements(nextSave, {
+      // Assistance-aware bookkeeping: only genuine campaign clears reach this point, so
+      // bypassed chambers can never earn stars, coins, XP, perfect-clear or mastery credit.
+      const assistanceBookkeeping =
+        mode === 'campaign'
+          ? recordAssistanceOnCompletion(nextSave, level.id)
+          : { nextSave, newlySatisfied: [] as string[] };
+      if (assistanceBookkeeping.newlySatisfied.length > 0) {
+        soundEngine.playAssistanceUnlock();
+      }
+
+      const achResult = applySaveAndAchievements(assistanceBookkeeping.nextSave, {
         activeAfterimages: timelinesUsed,
         justCompleted: {
           levelId: level.id,
@@ -851,6 +899,148 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     dismissCompletion: () => set({ completionSummary: null }),
+
+    // ---------------- Temporal Assistance ----------------
+    openAssistance: () => {
+      const st = get();
+      if (st.activeMode !== 'campaign' || st.activeLevel.isDaily) return;
+      if (st.activeLevel.isSandbox || st.activeLevel.isInfiniteFactory || st.activeLevel.isCustom) {
+        return;
+      }
+      soundEngine.playAssistanceOpen();
+      set({ assistanceOpen: true });
+    },
+
+    closeAssistance: () => set({ assistanceOpen: false }),
+
+    getAssistanceEligibility: (levelId) => getAssistanceEligibility(get().save, levelId),
+
+    recordChamberAttempt: ({ levelId, afterimagesCreated, ticksPlayed, restarted }) => {
+      const cur = get().save;
+      const outcome = evaluateChamberAttempt(cur, {
+        levelId,
+        afterimagesCreated,
+        ticksPlayed,
+        restarted,
+      });
+      if (!outcome.counted) {
+        return {
+          counted: false,
+          justUnlocked: false,
+          attempts: outcome.attempts,
+        };
+      }
+      applySaveAndAchievements(outcome.nextSave);
+      if (outcome.justUnlocked) {
+        soundEngine.playAssistanceUnlock();
+        const alreadyPrompted = get().assistancePrompted[levelId];
+        get().pushToast({
+          kind: 'info',
+          title: 'Temporal Assistance Unlocked',
+          subtitle: alreadyPrompted
+            ? 'Open the pause menu to revisit your options.'
+            : 'Five genuine attempts logged — open the pause menu for hints, the Echo Guide or a Temporal Bypass.',
+        });
+        set({ assistancePrompted: { ...get().assistancePrompted, [levelId]: true } });
+      }
+      return { counted: true, justUnlocked: outcome.justUnlocked, attempts: outcome.attempts };
+    },
+
+    buyAssistance: (product, levelId) => {
+      const st = get();
+      const targetLevel = levelId ?? st.activeLevel.id;
+      const cur = st.save;
+
+      // Signed-in players buy through the authoritative server wallet (validates identity,
+      // chamber, eligibility, balance, duplicates and charges exactly once). The optimistic
+      // local transaction below is the single source of truth for guests/offline play and is
+      // what the pure engine tests exercise.
+      const account = useAccountStore.getState();
+      if (account.user) {
+        void account.purchaseAssistanceAuthoritative(targetLevel, product);
+        return {
+          ok: true,
+          charged: 0,
+          totalPrice: 0,
+          balanceBefore: cur.glitchCoins,
+          balanceAfter: cur.glitchCoins,
+          alreadyOwned: false,
+          duplicate: false,
+          purchased: null,
+          nextSave: cur,
+        };
+      }
+
+      const outcome = purchaseAssistance(cur, targetLevel, product);
+      if (!outcome.ok) {
+        if (outcome.code === 'INSUFFICIENT_FUNDS') {
+          soundEngine.playAssistanceDenied();
+          st.pushToast({
+            kind: 'warning',
+            title: 'Not enough GlitchCoins',
+            subtitle: outcome.message ?? 'Keep playing to earn GlitchCoins — no real money, ever.',
+          });
+        }
+        return outcome;
+      }
+
+      applySaveAndAchievements(outcome.nextSave);
+      soundEngine.playAssistancePurchase();
+
+      if (product === 'hint') {
+        st.pushToast({
+          kind: 'info',
+          title: 'Temporal Hint Unlocked',
+          subtitle: `Permanent access to this chamber's hint · −${outcome.charged} GC`,
+        });
+      } else if (product === 'guide') {
+        st.pushToast({
+          kind: 'info',
+          title: 'Echo Guide Unlocked',
+          subtitle:
+            outcome.charged > 0
+              ? `Golden Guide Echo available forever · −${outcome.charged} GC`
+              : 'Your hint credit covered the full guide cost.',
+        });
+      } else if (product === 'bypass') {
+        const stats = outcome.nextSave.assistanceStats;
+        st.pushToast({
+          kind: 'info',
+          title: 'Temporal Bypass Applied',
+          subtitle: `Chamber marked BYPASSED · −${outcome.charged} GC · no completion rewards`,
+        });
+        void stats;
+      }
+
+      const hooks = getCloudSyncHooks();
+      if (hooks?.isSignedIn()) hooks.onSaveChanged(outcome.nextSave);
+      return outcome;
+    },
+
+    markGuideWatched: (levelId, stepReached = 0) => {
+      const cur = get().save;
+      const next = recordGuideWatched(cur, levelId, stepReached);
+      if (next === cur) return;
+      applySaveAndAchievements(next);
+    },
+
+    openEchoGuide: (levelId) => {
+      const st = get();
+      const assist = st.save.chamberAssistance?.[levelId];
+      const demo = getGuideDemonstration(levelId);
+      if (!assist?.guideOwned || !demo) {
+        st.pushToast({
+          kind: 'warning',
+          title: 'Echo Guide unavailable',
+          subtitle: 'No verified solution is published for this chamber.',
+        });
+        return;
+      }
+      soundEngine.playAssistanceOpen();
+      set({ activeGuideLevelId: levelId, assistanceOpen: false });
+    },
+
+    closeEchoGuide: () => set({ activeGuideLevelId: null }),
 
     saveCustomLevel: async (level) => {
       await saveCustomLevelToDb(level);

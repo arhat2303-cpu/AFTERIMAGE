@@ -1,5 +1,7 @@
 import {
   ACHIEVEMENT_REWARDS,
+  ASSISTANCE_PRICES,
+  ASSISTANCE_UNLOCK_ATTEMPTS,
   COSMETIC_PRICES,
   DEFAULT_GAME_ID,
   REWARD_CONSTANTS,
@@ -7,9 +9,12 @@ import {
   VALID_GAME_MODES,
   createEmptyAfterimageSave,
   getCosmeticSlot,
+  getServerAssistancePrice,
+  isAssistanceProductId,
   mergeAfterimageSaves,
   sanitizeRawSave,
   type AfterimageSavePayload,
+  type AssistanceProductId,
 } from './catalog.ts';
 
 const MAX_BODY_BYTES = 512 * 1024; // 512 KB cap
@@ -956,6 +961,283 @@ export function createNetlifyApiHandler(deps: NetlifyApiDeps) {
             data: {
               ok: true,
               alreadyOwned: false,
+              pricePaid: price,
+              walletBalance: nextBalance,
+              save,
+              revision: nextRev,
+            },
+          };
+        });
+
+        return json(outcome.status, outcome.data);
+      }
+
+      // ── Atomic Server-Authoritative Temporal Assistance Purchase ────────────
+      //
+      // Validates identity, campaign chamber, unlock eligibility (5 genuine attempts
+      // recorded server-side), duplicate entitlements and wallet balance; then charges
+      // exactly once inside a single transaction with an idempotency key so a retried or
+      // duplicated request can never double-charge. Bypass is recorded separately from
+      // completion so it can never yield stars, first-clear coins, XP or leaderboard rows.
+      if (method === 'POST' && pathname === '/api/assistance/purchase') {
+        const gameId = normalizeGameId(body.gameId);
+        if (!gameId) return json(400, { error: 'Invalid gameId.' });
+        const levelId = typeof body.levelId === 'string' ? body.levelId.trim() : '';
+        const product = body.product;
+        if (!levelId || levelId.length > 80) return json(400, { error: 'levelId is required.' });
+        if (!isAssistanceProductId(product)) {
+          return json(400, { error: 'Unknown assistance product.' });
+        }
+
+        const outcome = await withTransaction(pool, async (client) => {
+          // 1. Chamber must exist in the authoritative campaign catalog.
+          const { rows: chamberRows } = await client.query<Record<string, unknown>>(
+            `SELECT level_id FROM gw_chamber_catalog WHERE game_id = $1 AND level_id = $2`,
+            [gameId, levelId]
+          );
+          if (chamberRows.length === 0) {
+            return { status: 400, data: { error: 'Unknown campaign chamber.' } };
+          }
+
+          const profile = await ensureGameAndProfile(client, identity, gameId, true);
+          const curBalance = Number(profile.wallet_balance) || 0;
+          const saveRow = await loadOrCreateSave(client, identity.id, gameId, curBalance, true);
+          const save = saveRow.afterimageSave;
+          const progress = save.levelProgress[levelId];
+          const assist = save.chamberAssistance[levelId] ?? {
+            hintOwned: false,
+            guideOwned: false,
+            guideWatched: false,
+            hintPaid: 0,
+            guidePaid: 0,
+            guideStepReached: 0,
+            updatedAt: 0,
+          };
+
+          if (progress?.completed && product !== 'guide') {
+            return {
+              status: 200,
+              data: {
+                ok: false,
+                alreadyOwned: true,
+                code: 'ALREADY_COMPLETED',
+                walletBalance: curBalance,
+                save,
+                revision: saveRow.revision,
+              },
+            };
+          }
+          if (product === 'hint' && assist.hintOwned) {
+            return {
+              status: 200,
+              data: {
+                ok: true,
+                alreadyOwned: true,
+                code: 'ALREADY_OWNED',
+                walletBalance: curBalance,
+                save,
+                revision: saveRow.revision,
+              },
+            };
+          }
+          if (product === 'guide' && assist.guideOwned) {
+            return {
+              status: 200,
+              data: {
+                ok: true,
+                alreadyOwned: true,
+                code: 'ALREADY_OWNED',
+                walletBalance: curBalance,
+                save,
+                revision: saveRow.revision,
+              },
+            };
+          }
+          if (product === 'bypass' && progress?.bypassed) {
+            return {
+              status: 200,
+              data: {
+                ok: true,
+                alreadyOwned: true,
+                code: 'ALREADY_OWNED',
+                walletBalance: curBalance,
+                save,
+                revision: saveRow.revision,
+              },
+            };
+          }
+
+          const attempts = Math.min(100_000, Number(progress?.attempts) || 0);
+          const unlocked = Boolean(progress?.assistanceUnlocked) || attempts >= ASSISTANCE_UNLOCK_ATTEMPTS;
+          if (!unlocked) {
+            return {
+              status: 403,
+              data: {
+                ok: false,
+                code: 'NOT_ELIGIBLE',
+                error: `Temporal Assistance unlocks after ${ASSISTANCE_UNLOCK_ATTEMPTS} genuine unsuccessful attempts.`,
+                attempts,
+                requiredAttempts: ASSISTANCE_UNLOCK_ATTEMPTS,
+              },
+            };
+          }
+
+          const price = getServerAssistancePrice(product as AssistanceProductId, assist.hintOwned);
+          if (curBalance < price) {
+            return {
+              status: 409,
+              data: {
+                ok: false,
+                code: 'INSUFFICIENT_FUNDS',
+                error: 'Insufficient GlitchCoins.',
+                walletBalance: curBalance,
+                price,
+              },
+            };
+          }
+
+          // 2. Duplicate-prevention ledger claim. If this key already exists, the
+          //    purchase was applied by a previous request — charge nothing further.
+          const idempotencyKey = `ai_${product}:${identity.id}:${gameId}:${levelId}`;
+          const ledgerId = makeId('tx');
+          const nextBalance = curBalance - price;
+          if (price > 0) {
+            await client.query(
+              `UPDATE gw_profiles SET wallet_balance = $1, updated_at = NOW() WHERE id = $2`,
+              [nextBalance, identity.id]
+            );
+            const { rowCount } = await client.query(
+              `INSERT INTO gw_wallet_ledger
+                 (id, user_id, game_id, delta, balance_after, reason, ref_id, idempotency_key)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               ON CONFLICT (idempotency_key) DO NOTHING`,
+              [
+                ledgerId,
+                identity.id,
+                gameId,
+                -price,
+                nextBalance,
+                `assistance:${product}`,
+                levelId,
+                idempotencyKey,
+              ]
+            );
+            if (!rowCount) {
+              // Someone already recorded this exact purchase — roll the wallet back.
+              await client.query(
+                `UPDATE gw_profiles SET wallet_balance = $1, updated_at = NOW() WHERE id = $2`,
+                [curBalance, identity.id]
+              );
+              return {
+                status: 200,
+                data: {
+                  ok: true,
+                  alreadyOwned: true,
+                  code: 'DUPLICATE_PURCHASE',
+                  walletBalance: curBalance,
+                  save,
+                  revision: saveRow.revision,
+                },
+              };
+            }
+          }
+
+          // 3. Apply the entitlement to the authoritative save payload.
+          const now = Date.now();
+          if (product === 'hint') {
+            save.chamberAssistance[levelId] = {
+              ...assist,
+              hintOwned: true,
+              hintPaid: ASSISTANCE_PRICES.hint,
+              updatedAt: now,
+            };
+            save.assistanceStats.hintsPurchased += 1;
+          } else if (product === 'guide') {
+            save.chamberAssistance[levelId] = {
+              ...assist,
+              guideOwned: true,
+              guidePaid: ASSISTANCE_PRICES.guide,
+              updatedAt: now,
+            };
+            save.assistanceStats.guidesPurchased += 1;
+          } else {
+            if (progress) {
+              progress.bypassed = true;
+              progress.bypassedAt = now;
+              progress.assistanceUnlocked = true;
+            } else {
+              save.levelProgress[levelId] = {
+                levelId,
+                completed: false,
+                stars: 0,
+                bestTimelines: 0,
+                bestTimeSeconds: 0,
+                completions: 0,
+                noConflictClear: false,
+                terminalsRead: [],
+                lastCompletedAt: 0,
+                attempts: 0,
+                assistanceUnlocked: true,
+                bypassed: true,
+                bypassedAt: now,
+              };
+            }
+            // Mirror the entitlement server-side so it syncs across devices.
+            await client.query(
+              `INSERT INTO gw_chamber_assistance
+                 (profile_id, game_id, level_id, attempts, assistance_unlocked, hint_owned,
+                  guide_owned, guide_watched, bypassed, hint_paid, guide_paid, updated_at)
+               VALUES ($1, $2, $3, $4, TRUE, FALSE, FALSE, FALSE, TRUE, 0, 0, NOW())
+               ON CONFLICT (profile_id, game_id, level_id) DO UPDATE
+                 SET bypassed = TRUE, assistance_unlocked = TRUE, updated_at = NOW()`,
+              [identity.id, gameId, levelId, attempts]
+            );
+            save.assistanceStats.bypassesPurchased += 1;
+          }
+
+          if (product !== 'bypass') {
+            await client.query(
+              `INSERT INTO gw_chamber_assistance
+                 (profile_id, game_id, level_id, attempts, assistance_unlocked, hint_owned,
+                  guide_owned, guide_watched, bypassed, hint_paid, guide_paid, updated_at)
+               VALUES ($1, $2, $3, $4, TRUE, $5, $6, $7, FALSE, $8, $9, NOW())
+               ON CONFLICT (profile_id, game_id, level_id) DO UPDATE
+                 SET hint_owned = gw_chamber_assistance.hint_owned OR EXCLUDED.hint_owned,
+                     guide_owned = gw_chamber_assistance.guide_owned OR EXCLUDED.guide_owned,
+                     assistance_unlocked = TRUE,
+                     updated_at = NOW()`,
+              [
+                identity.id,
+                gameId,
+                levelId,
+                attempts,
+                product === 'hint' ? true : assist.hintOwned,
+                product === 'guide' ? true : assist.guideOwned,
+                assist.guideWatched,
+                save.chamberAssistance[levelId]?.hintPaid ?? 0,
+                save.chamberAssistance[levelId]?.guidePaid ?? 0,
+              ]
+            );
+          }
+
+          save.glitchCoins = nextBalance;
+          save.updatedAt = now;
+          const nextRev = saveRow.revision + 1;
+
+          await client.query(
+            `UPDATE gw_game_saves
+             SET save_data = $1::jsonb, revision = $2, updated_at = NOW()
+             WHERE user_id = $3 AND game_id = $4`,
+            [JSON.stringify(save), nextRev, identity.id, gameId]
+          );
+
+          return {
+            status: 200,
+            data: {
+              ok: true,
+              alreadyOwned: false,
+              product,
+              levelId,
               pricePaid: price,
               walletBalance: nextBalance,
               save,

@@ -8,6 +8,7 @@ import {
   Film,
   Hammer,
   Layers,
+  Loader2,
   Play,
   SlidersVertical,
   Sparkles,
@@ -42,6 +43,8 @@ export function MainMenuScreen() {
 
   const accountUser = useAccountStore((s) => s.user);
   const syncStatus = useAccountStore((s) => s.syncStatus);
+  const accountInitialized = useAccountStore((s) => s.initialized);
+  const accountInitializing = useAccountStore((s) => s.initializing);
   const openAuthModal = useAccountStore((s) => s.openAuthModal);
   const openProfileModal = useAccountStore((s) => s.openProfileModal);
 
@@ -138,6 +141,16 @@ export function MainMenuScreen() {
                   aria-label={getSyncStatusMeta(syncStatus).label}
                 />
               </button>
+            ) : !accountInitialized || accountInitializing ? (
+              <span
+                className="status-pill status-pill--restoring"
+                title="Restoring your session…"
+                data-testid="btn-sign-in-restoring"
+                aria-live="polite"
+              >
+                <Loader2 size={13} className="gw-spin" />
+                RESTORING SESSION…
+              </span>
             ) : (
               <button
                 type="button"

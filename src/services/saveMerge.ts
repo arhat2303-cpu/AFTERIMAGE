@@ -50,6 +50,15 @@ export function mergeSaveData(
         noConflictClear: Boolean(ar.noConflictClear || br.noConflictClear),
         terminalsRead: Array.from(new Set([...(ar.terminalsRead ?? []), ...(br.terminalsRead ?? [])])),
         lastCompletedAt: Math.max(ar.lastCompletedAt || 0, br.lastCompletedAt || 0),
+        // Temporal Assistance: attempts are monotonic, entitlements/bypasses are permanent.
+        attempts: Math.max(ar.attempts ?? 0, br.attempts ?? 0),
+        assistanceUnlocked: Boolean(ar.assistanceUnlocked || br.assistanceUnlocked),
+        ...(ar.bypassed || br.bypassed
+          ? {
+              bypassed: true,
+              bypassedAt: Math.max(ar.bypassedAt ?? 0, br.bypassedAt ?? 0),
+            }
+          : {}),
       };
     }
   }
@@ -144,6 +153,76 @@ export function mergeSaveData(
     ),
   };
 
+  // Temporal Assistance: permanent purchases survive stale-device overwrites.
+  const chamberAssistance: SaveData['chamberAssistance'] = {};
+  const assistKeys = new Set([
+    ...Object.keys(a.chamberAssistance ?? {}),
+    ...Object.keys(b.chamberAssistance ?? {}),
+  ]);
+  for (const key of assistKeys) {
+    const ra = a.chamberAssistance?.[key];
+    const rb = b.chamberAssistance?.[key];
+    if (!ra) {
+      if (rb) chamberAssistance[key] = rb;
+      continue;
+    }
+    if (!rb) {
+      chamberAssistance[key] = ra;
+      continue;
+    }
+    chamberAssistance[key] = {
+      hintOwned: Boolean(ra.hintOwned || rb.hintOwned),
+      guideOwned: Boolean(ra.guideOwned || rb.guideOwned),
+      ...(ra.hintPurchasedAt || rb.hintPurchasedAt
+        ? { hintPurchasedAt: Math.max(ra.hintPurchasedAt ?? 0, rb.hintPurchasedAt ?? 0) }
+        : {}),
+      ...(ra.guidePurchasedAt || rb.guidePurchasedAt
+        ? { guidePurchasedAt: Math.max(ra.guidePurchasedAt ?? 0, rb.guidePurchasedAt ?? 0) }
+        : {}),
+      ...(ra.guideWatched || rb.guideWatched ? { guideWatched: true } : {}),
+      ...(ra.guideWatchedAt || rb.guideWatchedAt
+        ? { guideWatchedAt: Math.max(ra.guideWatchedAt ?? 0, rb.guideWatchedAt ?? 0) }
+        : {}),
+      guideStepReached: Math.max(ra.guideStepReached ?? 0, rb.guideStepReached ?? 0),
+      ...(ra.hintPaid || rb.hintPaid ? { hintPaid: Math.max(ra.hintPaid ?? 0, rb.hintPaid ?? 0) } : {}),
+      ...(ra.guidePaid || rb.guidePaid
+        ? { guidePaid: Math.max(ra.guidePaid ?? 0, rb.guidePaid ?? 0) }
+        : {}),
+      ...(ra.hintUsedWhileCompleting || rb.hintUsedWhileCompleting
+        ? { hintUsedWhileCompleting: true }
+        : {}),
+      ...(ra.clearedAfterGuide || rb.clearedAfterGuide ? { clearedAfterGuide: true } : {}),
+      ...(ra.reClearedAfterBypass || rb.reClearedAfterBypass ? { reClearedAfterBypass: true } : {}),
+    };
+  }
+  const sa = a.assistanceStats;
+  const sb = b.assistanceStats;
+  const assistanceStats: SaveData['assistanceStats'] = {
+    hintsPurchased: Math.max(sa?.hintsPurchased ?? 0, sb?.hintsPurchased ?? 0),
+    guidesPurchased: Math.max(sa?.guidesPurchased ?? 0, sb?.guidesPurchased ?? 0),
+    guidesWatched: Math.max(sa?.guidesWatched ?? 0, sb?.guidesWatched ?? 0),
+    bypassesPurchased: Math.max(sa?.bypassesPurchased ?? 0, sb?.bypassesPurchased ?? 0),
+    chambersClearedAfterHint: Math.max(
+      sa?.chambersClearedAfterHint ?? 0,
+      sb?.chambersClearedAfterHint ?? 0
+    ),
+    chambersClearedAfterGuide: Math.max(
+      sa?.chambersClearedAfterGuide ?? 0,
+      sb?.chambersClearedAfterGuide ?? 0
+    ),
+    previouslyBypassedChambersCleared: Math.max(
+      sa?.previouslyBypassedChambersCleared ?? 0,
+      sb?.previouslyBypassedChambersCleared ?? 0
+    ),
+    assistedFreeChaptersCleared: Array.from(
+      new Set([...(sa?.assistedFreeChaptersCleared ?? []), ...(sb?.assistedFreeChaptersCleared ?? [])])
+    ).sort(),
+    ...((sa?.lastAttemptChamberId ?? sb?.lastAttemptChamberId)
+      ? { lastAttemptChamberId: sb?.lastAttemptChamberId ?? sa?.lastAttemptChamberId }
+      : {}),
+    totalAttemptsRecorded: Math.max(sa?.totalAttemptsRecorded ?? 0, sb?.totalAttemptsRecorded ?? 0),
+  };
+
   const walletBalance =
     options.authoritativeWalletBalance !== undefined
       ? Math.max(0, Math.floor(options.authoritativeWalletBalance))
@@ -162,6 +241,8 @@ export function mergeSaveData(
     stats,
     dailyCompletedDates,
     lastPlayedLevelId: localIsNewer ? b.lastPlayedLevelId : a.lastPlayedLevelId,
+    chamberAssistance,
+    assistanceStats,
     updatedAt: Math.max(a.updatedAt, b.updatedAt),
   };
 }

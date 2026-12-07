@@ -12,6 +12,7 @@ import { getRankForXp } from '@/data/cosmetics';
 import { CAMPAIGN_LEVELS } from '@/game/levels/campaignLevels';
 import { FieldGuideScreen } from '@/screens/FieldGuideScreen';
 import { MainMenuScreen } from '@/screens/MainMenuScreen';
+import { useAccountStore } from '@/state/useAccountStore';
 import { useAppStore } from '@/state/useAppStore';
 import { createDefaultSaveData, createDefaultSettings } from '@/storage/saveSystem';
 
@@ -48,6 +49,12 @@ describe('AFTERIMAGE — Premium Main Menu Redesign & GlitchWorks Branding', () 
       settings: createDefaultSettings(),
       savedReplays: [],
       toasts: [],
+    });
+    useAccountStore.setState({
+      initialized: true,
+      initializing: false,
+      user: null,
+      syncStatus: 'guest',
     });
   });
 
@@ -97,6 +104,16 @@ describe('AFTERIMAGE — Premium Main Menu Redesign & GlitchWorks Branding', () 
       unmountElement(m.container, m.root);
     }
     expect(remWinSpy.mock.calls.length).toBeGreaterThanOrEqual(addWinSpy.mock.calls.length);
+  });
+
+  it('shows a subtle RESTORING SESSION indicator instead of SIGN IN while authentication is being restored', () => {
+    useAccountStore.setState({ initialized: false, initializing: true, user: null });
+    const { container, root } = mountElement(React.createElement(MainMenuScreen));
+
+    const restoring = container.querySelector('[data-testid="btn-sign-in-restoring"]');
+    expect(restoring?.textContent).toContain('RESTORING SESSION');
+    expect(container.querySelector('[data-testid="btn-sign-in"]')).toBeNull();
+    unmountElement(container, root);
   });
 
   it('reads genuine live player stats (actual 40 campaign chambers, rank, GlitchCoins) and updates dynamically', () => {

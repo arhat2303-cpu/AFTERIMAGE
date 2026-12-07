@@ -382,18 +382,22 @@ export function isChapterUnlocked(
   chapters: ChapterDefinition[] = CHAPTER_DEFINITIONS
 ): boolean {
   if (!chapter.unlockAfterChapterId && !chapter.unlockAfterLevelId) return true;
-  if (chapter.unlockAfterLevelId && progress[chapter.unlockAfterLevelId]?.completed) {
-    return true;
-  }
+  // A bypassed chamber opens the path without ever counting as completed.
+  const opensPath = (levelId: string | undefined) => {
+    if (!levelId) return false;
+    const rec = progress[levelId];
+    return Boolean(rec?.completed || rec?.bypassed);
+  };
+  if (opensPath(chapter.unlockAfterLevelId)) return true;
   if (chapter.unlockAfterChapterId) {
     const prevLevels = getLevelsForChapter(chapter.unlockAfterChapterId, levels, chapters);
     if (prevLevels.length === 0) return true;
     const lastPrev = prevLevels[prevLevels.length - 1];
-    if (lastPrev && progress[lastPrev.id]?.completed) return true;
+    if (lastPrev && opensPath(lastPrev.id)) return true;
   }
-  // Also unlock if the player already has any completed chamber in this chapter
+  // Also unlock if the player already has any cleared (or bypassed) chamber in this chapter
   const ownLevels = getLevelsForChapter(chapter.id, levels, chapters);
-  return ownLevels.some((l) => Boolean(progress[l.id]?.completed));
+  return ownLevels.some((l) => opensPath(l.id));
 }
 
 export function isLevelUnlocked(
@@ -407,7 +411,8 @@ export function isLevelUnlocked(
   const idx = sorted.findIndex((l) => l.id === level.id);
   if (idx <= 0) return true;
   const prev = sorted[idx - 1];
-  return Boolean(progress[prev.id]?.completed);
+  // A previous chamber that was bypassed still opens access to its successor.
+  return Boolean(progress[prev.id]?.completed || progress[prev.id]?.bypassed);
 }
 
 export function getChapterProgress(

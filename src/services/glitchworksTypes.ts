@@ -86,6 +86,33 @@ export interface RewardResult {
   transactionId?: string;
 }
 
+/**
+ * Result of an authoritative Temporal Assistance purchase.
+ * `pricePaid` is the additional amount charged (0 when already owned / covered by credit).
+ */
+export interface AssistancePurchaseResult {
+  ok: boolean;
+  alreadyOwned?: boolean;
+  code?:
+    | 'INSUFFICIENT_FUNDS'
+    | 'NOT_ELIGIBLE'
+    | 'ALREADY_OWNED'
+    | 'ALREADY_COMPLETED'
+    | 'DUPLICATE_PURCHASE'
+    | 'UNKNOWN_CHAMBER'
+    | 'UNKNOWN_PRODUCT'
+    | 'ERROR';
+  product?: 'hint' | 'guide' | 'bypass';
+  levelId?: string;
+  pricePaid?: number;
+  walletBalance: number;
+  save?: SaveData;
+  revision?: number;
+  error?: string;
+  attempts?: number;
+  requiredAttempts?: number;
+}
+
 export interface PurchaseResult {
   ok: boolean;
   alreadyOwned?: boolean;
@@ -178,13 +205,29 @@ export interface CloudAccountProvider {
   processAuthCallback?(): Promise<AuthCallbackEvent | null>;
   getConfig(): Promise<AuthBackendConfig>;
   getSession(gameId?: string): Promise<SessionPayload>;
+  /**
+   * Returns the locally-verified Identity user (id/email/display name) WITHOUT any
+   * network call. Used to restore an offline session from the on-device cache when the
+   * cloud backend is temporarily unreachable — never a substitute for server verification.
+   */
+  getIdentityUser?(): Promise<{ id: string; email: string; displayName: string } | null>;
   signUpWithEmail(input: {
     email: string;
     password: string;
     displayName: string;
+    /** When false, the session ends with the browser session (no persistent cookies). */
+    rememberMe?: boolean;
   }): Promise<SessionPayload>;
-  signInWithEmail(input: { email: string; password: string }): Promise<SessionPayload>;
-  startGoogleSignIn(): Promise<{ redirected: boolean; message?: string }>;
+  signInWithEmail(input: {
+    email: string;
+    password: string;
+    /** When false, the session ends with the browser session (no persistent cookies). */
+    rememberMe?: boolean;
+  }): Promise<SessionPayload>;
+  startGoogleSignIn(input?: {
+    /** Persisted across the OAuth redirect so the returned session honors it. */
+    rememberMe?: boolean;
+  }): Promise<{ redirected: boolean; message?: string }>;
   signOut(): Promise<void>;
   requestPasswordReset(email: string): Promise<{
     sent: boolean;
@@ -205,6 +248,12 @@ export interface CloudAccountProvider {
   getWalletLedger(limit?: number): Promise<{ walletBalance: number; transactions: WalletTransaction[] }>;
   claimReward(req: RewardRequest, gameId?: string): Promise<RewardResult>;
   purchaseCosmetic(itemId: string, equip?: boolean, gameId?: string): Promise<PurchaseResult>;
+  /** Server-authoritative Temporal Assistance purchase (hint / guide / bypass). */
+  purchaseAssistance?(
+    levelId: string,
+    product: 'hint' | 'guide' | 'bypass',
+    gameId?: string
+  ): Promise<AssistancePurchaseResult>;
   fetchSave(gameId?: string): Promise<SaveSyncResult>;
   syncSave(save: SaveData, baseRevision: number, gameId?: string): Promise<SaveSyncResult>;
   migrateGuestProgress(

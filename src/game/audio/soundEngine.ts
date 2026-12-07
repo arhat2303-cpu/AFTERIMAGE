@@ -205,6 +205,54 @@ export class SoundEngine {
     this.chord([523.25, 659.25, 783.99, 1046.5], 0.55, 'triangle', 0.13, 0.05);
   }
 
+  // ---------- Temporal Assistance SFX (all gated on audio being unlocked & unmuted) ----------
+
+  /** Soft rising shimmer when the Temporal Assistance panel opens. */
+  public playAssistanceOpen(): void {
+    if (!this.audioReady()) return;
+    this.tone(392, 587.33, 0.16, 'sine', 0.09);
+    this.chord([783.99, 987.77, 1174.66], 0.3, 'sine', 0.07, 0.035);
+  }
+
+  /** Golden arpeggio confirming an assistance purchase. */
+  public playAssistancePurchase(): void {
+    if (!this.audioReady()) return;
+    this.chord([523.25, 783.99, 1046.5, 1318.5], 0.6, 'triangle', 0.12, 0.06);
+    this.tone(1567.98, 2093, 0.22, 'sine', 0.05, 0.26);
+  }
+
+  /** Fifth-failure unlock sting: warm, hopeful, never punitive. */
+  public playAssistanceUnlock(): void {
+    if (!this.audioReady()) return;
+    this.tone(261.63, 392, 0.34, 'sine', 0.1);
+    this.chord([523.25, 659.25, 880], 0.7, 'triangle', 0.11, 0.09);
+  }
+
+  /** Gentle denial cue for insufficient GlitchCoins — informative, not scolding. */
+  public playAssistanceDenied(): void {
+    if (!this.audioReady()) return;
+    this.tone(330, 262, 0.16, 'sine', 0.08);
+    this.tone(247, 196, 0.22, 'sine', 0.06, 0.1);
+  }
+
+  /** Purple sweep used when a Temporal Bypass rewrites the chamber's timeline. */
+  public playAssistanceBypass(): void {
+    if (!this.audioReady()) return;
+    this.tone(880, 220, 0.5, 'sawtooth', 0.07);
+    this.noiseBurst(0.22, 2200, 0.045);
+    this.chord([329.63, 493.88, 659.25], 0.5, 'triangle', 0.09, 0.05);
+  }
+
+  /** Stage transition chirp inside the Echo Guide. */
+  public playGuideStep(): void {
+    if (!this.audioReady()) return;
+    this.tone(660, 990, 0.1, 'sine', 0.06);
+  }
+
+  private audioReady(): boolean {
+    return Boolean(this.ctx && this.sfxGain && !this.muted && this.ctx.state === 'running');
+  }
+
   public handleEvent(ev: SimulationAudioVisualEvent): void {
     if (!this.ctx || !this.sfxGain || this.muted || this.ctx.state !== 'running') return;
 

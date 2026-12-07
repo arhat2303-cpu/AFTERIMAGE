@@ -2,6 +2,7 @@ import type { LocalLeaderboardEntry, SaveData } from '@/game/core/types';
 import { sanitizeSaveData } from '@/storage/saveSystem';
 import {
   GLITCHWORKS_GAME_ID,
+  type AssistancePurchaseResult,
   type AuthBackendConfig,
   type CloudAccountProvider,
   type GlobalLeaderboardEntry,
@@ -126,6 +127,7 @@ export class ApiCloudProvider implements CloudAccountProvider {
     email: string;
     password: string;
     displayName: string;
+    rememberMe?: boolean;
   }): Promise<SessionPayload> {
     const res = await this.request<{
       authenticated: boolean;
@@ -146,7 +148,11 @@ export class ApiCloudProvider implements CloudAccountProvider {
     };
   }
 
-  async signInWithEmail(input: { email: string; password: string }): Promise<SessionPayload> {
+  async signInWithEmail(input: {
+    email: string;
+    password: string;
+    rememberMe?: boolean;
+  }): Promise<SessionPayload> {
     const res = await this.request<{
       authenticated: boolean;
       user: GlitchWorksUser;
@@ -166,7 +172,9 @@ export class ApiCloudProvider implements CloudAccountProvider {
     };
   }
 
-  async startGoogleSignIn(): Promise<{ redirected: boolean; message?: string }> {
+  async startGoogleSignIn(_input?: {
+    rememberMe?: boolean;
+  }): Promise<{ redirected: boolean; message?: string }> {
     const cfg = await this.getConfig();
     if (!cfg.available) {
       return {
@@ -296,6 +304,54 @@ export class ApiCloudProvider implements CloudAccountProvider {
           walletBalance: Number(err.data?.walletBalance ?? 0),
           error: err.message,
         };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Authoritative Temporal Assistance purchase (local Node API mirror).
+   * Server re-derives prices/eligibility; the client only names the chamber and product.
+   */
+  async purchaseAssistance(
+    levelId: string,
+    product: 'hint' | 'guide' | 'bypass',
+    gameId = GLITCHWORKS_GAME_ID
+  ): Promise<AssistancePurchaseResult> {
+    try {
+      const res = await this.request<AssistancePurchaseResult & { save?: unknown }>(
+        '/api/assistance/purchase',
+        { method: 'POST', body: JSON.stringify({ gameId, levelId, product }) }
+      );
+      return {
+        ...res,
+        ok: Boolean(res.ok),
+        walletBalance: Number(res.walletBalance ?? 0),
+        pricePaid: res.pricePaid === undefined ? undefined : Number(res.pricePaid),
+        save: res.save ? sanitizeSaveData(res.save) : undefined,
+      };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const data = (err.data ?? {}) as Record<string, unknown>;
+        if (err.status === 409 && err.code === 'INSUFFICIENT_FUNDS') {
+          return {
+            ok: false,
+            code: 'INSUFFICIENT_FUNDS',
+            walletBalance: Number(data.walletBalance ?? 0),
+            error: err.message,
+          };
+        }
+        if (err.status === 403) {
+          return {
+            ok: false,
+            code: 'NOT_ELIGIBLE',
+            walletBalance: Number(data.walletBalance ?? 0),
+            attempts: Number(data.attempts ?? 0),
+            requiredAttempts: Number(data.requiredAttempts ?? 5),
+            error: err.message,
+          };
+        }
+        return { ok: false, code: 'ERROR', walletBalance: 0, error: err.message };
       }
       throw err;
     }

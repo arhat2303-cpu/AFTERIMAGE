@@ -904,6 +904,74 @@ export interface LevelProgressRecord {
   noConflictClear: boolean;
   terminalsRead: string[];
   lastCompletedAt: number;
+  /** Genuinely unsuccessful full-chamber attempts (never incremented by plain loop resets). */
+  attempts?: number;
+  /** True once Temporal Assistance is available for this chamber (attempt threshold met). */
+  assistanceUnlocked?: boolean;
+  /** Set when Temporal Bypass was purchased; strictly separate from `completed`. */
+  bypassed?: boolean;
+  bypassedAt?: number;
+}
+
+/**
+ * Per-chamber Temporal Assistance ownership.
+ * Purchases are permanent, independent of attempt counts, and synced to the account.
+ */
+export interface ChamberAssistanceState {
+  /** Written Temporal Hint purchased (50 GC). */
+  hintOwned?: boolean;
+  hintPurchasedAt?: number;
+  /** Interactive Echo Guide (golden Guide Echo demonstration) unlocked. */
+  guideOwned?: boolean;
+  guidePurchasedAt?: number;
+  /** Highest step the player has reached in the guided demonstration. */
+  guideStepReached?: number;
+  /** GlitchCoins actually paid for the current entitlements (transaction ledger aid). */
+  hintPaid?: number;
+  guidePaid?: number;
+  /** Timestamps of notable assistance lifecycle events, used by the five assistance achievements. */
+  hintUsedWhileCompleting?: boolean;
+  guideWatched?: boolean;
+  guideWatchedAt?: number;
+  /** Set when the chamber is genuinely cleared after watching its guide. */
+  clearedAfterGuide?: boolean;
+  /** Set when a previously bypassed chamber is genuinely completed. */
+  reClearedAfterBypass?: boolean;
+}
+
+/** Reproducible, headless-validated demonstration of a genuine chamber solution. */
+export interface GuideDemonstration {
+  /** Chamber this demonstration provably solves. */
+  levelId: string;
+  /** Deterministic stage breakdown used by the guided player. */
+  stages: GuideSolutionStage[];
+  /** Recorded Afterimage timelines produced by the verified solver (world-tick authored). */
+  timelines: TimelineRecording[];
+  /** Total demonstrated world ticks (loop length of the final attempt). */
+  durationTicks: number;
+  /** Ticks at which the final live attempt begins, if the solution has multiple loops. */
+  finalRunStartTick: number;
+  /** Genuine timelines used (stars) in the validated solution. */
+  timelinesUsed: number;
+  /** Deterministic signature used to detect stale demonstrations after level rebalances. */
+  signature: string;
+}
+
+export interface GuideSolutionStage {
+  id: string;
+  /** 1-based attempt/loop number the stage belongs to. */
+  loop: number;
+  title: string;
+  detail: string;
+  /** Absolute world tick window covered by this stage. */
+  startTick: number;
+  endTick: number;
+  /** Deterministic waypoint the spectator camera frames for this stage. */
+  focus: Vec3;
+  /** Chamber object ids the stage interacts with (switches, plates, sockets, receivers…). */
+  targets: string[];
+  /** Camera hint used to orient the spectator at the start of the stage. */
+  camera?: { yaw: number; pitch: number; distance: number };
 }
 
 export interface LocalLeaderboardEntry {
@@ -986,4 +1054,23 @@ export interface SaveData {
   dailyCompletedDates: string[];
   lastPlayedLevelId: string;
   updatedAt: number;
+  /** Per-chamber Temporal Assistance entitlements & attempt-tracking state. */
+  chamberAssistance?: Record<string, ChamberAssistanceState>;
+  /** Serializable counters powering the five Temporal Assistance achievements. */
+  assistanceStats?: AssistanceStats;
+}
+
+export interface AssistanceStats {
+  hintsPurchased: number;
+  guidesPurchased: number;
+  guidesWatched: number;
+  bypassesPurchased: number;
+  chambersClearedAfterHint: number;
+  chambersClearedAfterGuide: number;
+  previouslyBypassedChambersCleared: number;
+  /** Chapter ids whose entire chamber roster was cleared without any assistance purchase. */
+  assistedFreeChaptersCleared: string[];
+  /** Highest attempt count observed on any chamber without purchasing assistance. */
+  lastAttemptChamberId?: string;
+  totalAttemptsRecorded: number;
 }

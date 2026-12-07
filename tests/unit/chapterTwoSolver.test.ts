@@ -831,8 +831,8 @@ describe('Chapter II Architecture, Determinism, Progression & Rewards', () => {
     expect(unlockedCh3.unlocked).toBe(true);
   });
 
-  it('ships 47 achievements & 48 cosmetics, grants exclusive world/chapter rewards once only, and keeps base migration immutable', () => {
-    expect(ACHIEVEMENTS).toHaveLength(47);
+  it('ships 52 achievements & 48 cosmetics, grants exclusive world/chapter rewards once only, and keeps base migration immutable', () => {
+    expect(ACHIEVEMENTS).toHaveLength(52);
     expect(COSMETIC_ITEMS).toHaveLength(48);
 
     const save = createDefaultSaveData();

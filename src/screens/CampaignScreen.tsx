@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   Coins,
+  FastForward,
   Film,
   Layers,
   Lock,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   CHAPTER_DEFINITIONS,
+  type ChapterDefinition,
   getChapterProgress,
   getDifficultyBadge,
   getOverallCampaignProgress,
@@ -44,6 +46,22 @@ export function CampaignScreen() {
     () => getOverallCampaignProgress(save.levelProgress, CAMPAIGN_LEVELS, chapters),
     [save.levelProgress, chapters]
   );
+
+  // Temporal Bypass: bypassed chambers open progression without ever counting as completed.
+  const bypassedCount = useMemo(
+    () =>
+      CAMPAIGN_LEVELS.filter(
+        (l) => save.levelProgress[l.id]?.bypassed && !save.levelProgress[l.id]?.completed
+      ).length,
+    [save.levelProgress]
+  );
+  const availableCount = overall.completedLevels + bypassedCount;
+
+  /** Dynamic unlock requirement copy — never hardcodes a chamber number or name. */
+  const getUnlockRequirementLevel = (chapter: ChapterDefinition) =>
+    chapter.unlockAfterLevelId
+      ? CAMPAIGN_LEVELS.find((l) => l.id === chapter.unlockAfterLevelId)
+      : undefined;
 
   const selectedChapter = useMemo(
     () => chapters.find((c) => c.id === selectedChapterId) ?? null,
@@ -176,6 +194,29 @@ export function CampaignScreen() {
             </span>
             <span
               className="tag mono"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+              title="Chambers available to play (completed + bypassed)"
+            >
+              Available {availableCount}/{overall.totalLevels}
+            </span>
+            {bypassedCount > 0 && (
+              <span
+                className="tag mono"
+                style={{
+                  color: '#C4B5FD',
+                  borderColor: 'rgba(168,85,247,0.5)',
+                  background: 'rgba(168,85,247,0.14)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
+                title="Bypassed chambers are not completed — return and clear them anytime"
+              >
+                <FastForward size={13} /> Bypassed {bypassedCount}
+              </span>
+            )}
+            <span
+              className="tag mono"
               style={{ color: '#FDE68A', display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
               <Star size={13} fill="#FDE68A" /> {overall.totalStars} / {overall.maxStars}
@@ -301,7 +342,13 @@ export function CampaignScreen() {
                               color: '#CBD5E1',
                             }}
                           >
-                            <Lock size={12} /> COMPLETE CHAMBER 20
+                            <Lock size={12} />{' '}
+                            {(() => {
+                              const req = getUnlockRequirementLevel(chapter);
+                              return req
+                                ? `COMPLETE CHAMBER ${req.number}`
+                                : 'COMPLETE PREVIOUS CHAPTER';
+                            })()}
                           </span>
                         )}
                       </div>
@@ -475,12 +522,26 @@ export function CampaignScreen() {
                 <div style={{ fontSize: '0.86rem', color: 'rgba(226,232,240,0.82)' }}>
                   {selectedChapterSummary.completedLevels} / {selectedChapterSummary.totalLevels} chambers cleared ·{' '}
                   {selectedChapterSummary.starsEarned} / {selectedChapterSummary.maxStars} stars ({selectedChapterSummary.percent}%)
+                  {(() => {
+                    const bypassedInChapter = selectedChapterSummary.levels.filter(
+                      (l) => save.levelProgress[l.id]?.bypassed && !save.levelProgress[l.id]?.completed
+                    ).length;
+                    return bypassedInChapter > 0 ? (
+                      <span style={{ color: '#C4B5FD' }}> · {bypassedInChapter} bypassed</span>
+                    ) : null;
+                  })()}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 {!selectedChapterSummary.unlocked && (
                   <span className="tag mono" style={{ color: '#FDE68A' }}>
-                    <Lock size={13} /> Clear Chamber 20 (Second Sixty-One) to unlock
+                    <Lock size={13} />{' '}
+                    {(() => {
+                      const req = getUnlockRequirementLevel(selectedChapter);
+                      return req
+                        ? `Clear Chamber ${req.number} (${req.name}) to unlock`
+                        : 'Complete the previous chapter to unlock';
+                    })()}
                   </span>
                 )}
                 {selectedChapterSummary.unlocked && selectedChapterSummary.nextPlayableLevel && (
@@ -715,6 +776,7 @@ export function CampaignScreen() {
                 const unlocked = isLevelUnlocked(level, save.levelProgress, CAMPAIGN_LEVELS);
                 const stars = rec?.stars ?? 0;
                 const diff = getDifficultyBadge(level);
+                const bypassed = Boolean(rec?.bypassed && !rec?.completed);
 
                 return (
                   <article
@@ -726,9 +788,11 @@ export function CampaignScreen() {
                       border: `1px solid ${
                         rec?.completed
                           ? `${selectedWorld.accentHex}66`
-                          : unlocked
-                            ? 'rgba(248,250,252,0.18)'
-                            : 'rgba(148,163,184,0.12)'
+                          : bypassed
+                            ? 'rgba(168,85,247,0.55)'
+                            : unlocked
+                              ? 'rgba(248,250,252,0.18)'
+                              : 'rgba(148,163,184,0.12)'
                       }`,
                       background: 'rgba(12, 18, 34, 0.78)',
                       display: 'flex',
@@ -758,19 +822,41 @@ export function CampaignScreen() {
                         >
                           CHAMBER {String(level.number).padStart(2, '0')}
                         </span>
-                        <span
-                          className="mono"
-                          style={{
-                            fontSize: '0.67rem',
-                            fontWeight: 700,
-                            padding: '2px 8px',
-                            borderRadius: 999,
-                            color: diff.color,
-                            border: `1px solid ${diff.color}55`,
-                            background: `${diff.color}18`,
-                          }}
-                        >
-                          {diff.label}
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          {bypassed && (
+                            <span
+                              className="mono"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                fontSize: '0.67rem',
+                                fontWeight: 800,
+                                padding: '2px 8px',
+                                borderRadius: 999,
+                                color: '#C4B5FD',
+                                border: '1px solid rgba(168,85,247,0.55)',
+                                background: 'rgba(168,85,247,0.16)',
+                              }}
+                              title="Bypassed — not completed. Return and clear this chamber anytime for stars and rewards."
+                            >
+                              <FastForward size={11} /> BYPASSED
+                            </span>
+                          )}
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: '0.67rem',
+                              fontWeight: 700,
+                              padding: '2px 8px',
+                              borderRadius: 999,
+                              color: diff.color,
+                              border: `1px solid ${diff.color}55`,
+                              background: `${diff.color}18`,
+                            }}
+                          >
+                            {diff.label}
+                          </span>
                         </span>
                       </div>
 

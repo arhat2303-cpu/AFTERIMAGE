@@ -14,12 +14,14 @@ import {
   Settings,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Star,
   Trash2,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { TemporalAssistancePill } from '@/components/TemporalAssistancePill';
 import { TimelineEditor } from '@/components/TimelineEditor';
 import { TouchControls } from '@/components/TouchControls';
 import { PATTERN_GLYPHS } from '@/game/core/constants';
@@ -60,6 +62,19 @@ export function GameplayScreen() {
   const startLevel = useAppStore((s) => s.startLevel);
   const savedReplays = useAppStore((s) => s.savedReplays);
   const openReplay = useAppStore((s) => s.openReplay);
+  const openAssistance = useAppStore((s) => s.openAssistance);
+  const assistanceOpen = useAppStore((s) => s.assistanceOpen);
+  const closeAssistance = useAppStore((s) => s.closeAssistance);
+  const chamberProgress = useAppStore((s) => s.save.levelProgress[activeLevel.id]);
+  const assistanceUnlocked =
+    Boolean(chamberProgress?.assistanceUnlocked) ||
+    (chamberProgress?.attempts ?? 0) >= 5;
+  const isCampaignChamber =
+    activeMode === 'campaign' &&
+    !activeLevel.isCustom &&
+    !activeLevel.isDaily &&
+    !activeLevel.isSandbox &&
+    !activeLevel.isInfiniteFactory;
 
   const showTouch = settings.alwaysShowTouchControls || activeInputMode === 'touch';
 
@@ -97,7 +112,12 @@ export function GameplayScreen() {
         : 'LEFT / RIGHT DRAG';
 
   const overlayOpen =
-    paused || timelineEditorOpen || objectivesOpen || activeTerminal !== null || completion !== null;
+    paused ||
+    timelineEditorOpen ||
+    objectivesOpen ||
+    assistanceOpen ||
+    activeTerminal !== null ||
+    completion !== null;
 
   const kb = settings.keyBindings;
   const timerPct = hud ? Math.max(0, Math.min(100, (hud.secondsRemaining / activeLevel.loopSeconds) * 100)) : 100;
@@ -128,6 +148,10 @@ export function GameplayScreen() {
         <div className="hud-layer">
           {/* Top Row */}
           <div className="hud-top">
+            {/* Subtle Temporal Assistance attempt indicator (campaign chambers only) */}
+            <div style={{ marginBottom: 6 }}>
+              <TemporalAssistancePill />
+            </div>
             {/* Level & Objective Pill */}
             <div className="glass-panel hud-level-pill hud-interactive">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
@@ -481,6 +505,27 @@ export function GameplayScreen() {
               >
                 <SlidersHorizontal size={16} /> Timeline Editor
               </button>
+              {isCampaignChamber && (
+                <button
+                  className="btn btn-secondary"
+                  data-testid="btn-open-assistance"
+                  onClick={() => {
+                    closeAssistance();
+                    openAssistance();
+                  }}
+                  style={{
+                    borderColor: 'rgba(139,92,246,0.5)',
+                    color: '#C4B5FD',
+                  }}
+                >
+                  <Sparkles size={16} /> Temporal Assistance
+                  {!assistanceUnlocked && (
+                    <span style={{ fontSize: '0.7rem', opacity: 0.75 }}>
+                      ({Math.min(chamberProgress?.attempts ?? 0, 5)}/5)
+                    </span>
+                  )}
+                </button>
+              )}
               <button
                 className="btn btn-secondary"
                 onClick={() => ctrlRef.current?.restartEntireLevel()}

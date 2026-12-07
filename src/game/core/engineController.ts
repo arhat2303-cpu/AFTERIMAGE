@@ -51,6 +51,13 @@ export class GameEngineController {
   private disposed = false;
   private shownBeats = new Set<string>();
   private lastInfiniteTier = 1;
+  /**
+   * Temporal Assistance attempt tracker for the current chamber run.
+   * `runPeakAfterimages` records the deepest Afterimage stack reached so we can prove an
+   * attempt was genuine (had echoes) before it counts toward the unlock.
+   */
+  private runPeakAfterimages = 0;
+  private attemptCredited = false;
   private storeUnsub: (() => void) | null = null;
   private callbacks: EngineCallbacks;
 
@@ -441,6 +448,12 @@ export class GameEngineController {
     }
 
     const { saved, limitReached } = this.sim.finishLoopAndReset();
+    // A loop reset (recording an Afterimage) is progression, never a failed attempt:
+    // it never touches the Temporal Assistance attempt counter.
+    this.runPeakAfterimages = Math.max(
+      this.runPeakAfterimages,
+      this.sim.timelineManager.getAll().length
+    );
     if (limitReached) {
       st.pushToast({
         kind: 'warning',
@@ -477,6 +490,7 @@ export class GameEngineController {
   }
 
   public restartEntireLevel(): void {
+    this.creditGenuineAttempt();
     this.previewSim = null;
     const st = useAppStore.getState();
     st.setPaused(false);
@@ -492,10 +506,45 @@ export class GameEngineController {
         ? st.settings.cameraZoom
         : (this.sim.level.cameraPreset?.distance ?? st.settings.cameraZoom),
     });
+    this.runPeakAfterimages = 0;
+    this.attemptCredited = false;
     this.startResetVisual('CHAMBER RESET · LOOP 01');
     this.drainAV();
     this.syncTimelinesToStore();
     this.pushHudNow();
+  }
+
+  /**
+   * Counts the attempt that just ended toward the Temporal Assistance unlock.
+   *
+   * Rules (identical to `evaluateChamberAttempt`, which is the single source of truth):
+   *  - campaign chambers only, never daily/paradox/sandbox/infinite/custom,
+   *  - only when the player actually played (60 Hz ticks) and recorded at least one echo,
+   *  - at most once per chamber run, so spamming Esc→Restart can never farm unlocks,
+   *  - never on a completed chamber.
+   */
+  private creditGenuineAttempt(): void {
+    if (this.attemptCredited) return;
+    const st = useAppStore.getState();
+    if (st.activeMode !== 'campaign') return;
+    const level = this.sim.level;
+    if (level.isCustom || level.isDaily || level.isSandbox || level.isInfiniteFactory) return;
+    if (this.sim.completed) return;
+
+    const afterimagesCreated = Math.max(
+      this.runPeakAfterimages,
+      this.sim.timelineManager.getAll().length
+    );
+    const ticksPlayed = Math.max(0, this.sim.tick);
+    if (afterimagesCreated < 1 || ticksPlayed < 1) return;
+
+    const outcome = st.recordChamberAttempt({
+      levelId: level.id,
+      afterimagesCreated,
+      ticksPlayed,
+      restarted: true,
+    });
+    if (outcome.counted) this.attemptCredited = true;
   }
 
   private startResetVisual(bannerText: string): void {

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { getCosmeticById } from '@/data/cosmetics';
+import { ApiError } from '@/services/apiProvider';
 import { soundEngine } from '@/game/audio/soundEngine';
 import type { LocalLeaderboardEntry, SaveData } from '@/game/core/types';
 import {
@@ -92,12 +93,16 @@ interface AccountStore {
     displayName: string;
     email: string;
     password: string;
+    rememberMe?: boolean;
   }) => Promise<{ ok: boolean; needsConfirmation?: boolean; message?: string }>;
   signInWithEmail: (input: {
     email: string;
     password: string;
+    rememberMe?: boolean;
   }) => Promise<{ ok: boolean; message?: string }>;
-  continueWithGoogle: () => Promise<{ ok: boolean; message?: string }>;
+  continueWithGoogle: (input?: {
+    rememberMe?: boolean;
+  }) => Promise<{ ok: boolean; message?: string }>;
   requestPasswordReset: (
     email: string
   ) => Promise<{ sent: boolean; emailDeliveryConfigured: boolean; message: string }>;
@@ -121,6 +126,15 @@ interface AccountStore {
   refreshFromCloud: () => Promise<void>;
   flushPendingQueue: () => Promise<void>;
   purchaseCosmeticAuthoritative: (itemId: string) => Promise<boolean>;
+  /**
+   * Server-authoritative Temporal Assistance purchase. Returns the price actually charged
+   * (0 when already owned) or null on failure. Requires a signed-in account; guests fall
+   * back to the local assistance transaction in `useAppStore`.
+   */
+  purchaseAssistanceAuthoritative: (
+    levelId: string,
+    product: 'hint' | 'guide' | 'bypass'
+  ) => Promise<{ ok: boolean; alreadyOwned: boolean; pricePaid: number; code?: string } | null>;
 
   // Internal queue helpers
   queueReward: (reward: RewardRequest) => void;
@@ -278,6 +292,61 @@ export const useAccountStore = create<AccountStore>((set, get) => {
         void get().flushPendingQueue();
       }
     }, delay);
+  };
+
+  /**
+   * True when an error means "the network/backend is temporarily unreachable" rather
+   * than "the session is invalid". Temporary failures must NEVER sign a player out or
+   * delete a valid session.
+   */
+  const isTransientAuthError = (err: unknown): boolean => {
+    if (err instanceof ApiError) {
+      return err.status === 0 || err.code === 'NETWORK_ERROR' || err.status >= 500;
+    }
+    if (err instanceof TypeError) return true; // fetch network failures surface as TypeError
+    const msg = err instanceof Error ? err.message : '';
+    return /network|fetch|offline|unreachable|timeout/i.test(msg);
+  };
+
+  /**
+   * Restores a signed-in session from the on-device cache while the cloud backend is
+   * temporarily unreachable. The Identity session is verified locally by
+   * @netlify/identity; the cached account save (never a guest save) is applied so
+   * progress, GlitchCoins and cosmetics are preserved. Sync resumes automatically via
+   * the online/visibility listeners once connectivity returns.
+   */
+  const applyOfflineSession = async (): Promise<boolean> => {
+    const provider = getCloudProvider();
+    if (!provider.getIdentityUser) return false;
+    const identityUser = await provider.getIdentityUser().catch(() => null);
+    if (!identityUser) return false;
+
+    const accountCache = loadAccountCache(identityUser.id);
+    const pendingOps = loadPendingSyncQueue(identityUser.id);
+    const cachedSave = accountCache?.save ?? useAppStore.getState().save;
+    const walletBalance = cachedSave.glitchCoins;
+
+    setLastActiveUserId(identityUser.id);
+    applyAuthoritativeSaveToApp(cachedSave, identityUser.id, accountCache?.revision ?? 0);
+    set({
+      user: {
+        id: identityUser.id,
+        email: identityUser.email,
+        displayName: identityUser.displayName,
+        avatarColor: '',
+        avatarUrl: null,
+        hasPassword: false,
+        googleLinked: false,
+        walletBalance,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      syncStatus: 'offline',
+      lastSyncedAt: accountCache ? Date.now() : null,
+      syncError: 'Cloud unreachable — playing offline with your saved progress.',
+      pendingCount: pendingOps.length,
+    });
+    return true;
   };
 
   const applyAuthenticatedSession = (
@@ -489,8 +558,32 @@ export const useAccountStore = create<AccountStore>((set, get) => {
           }
         };
 
+        // Multi-tab: when another tab signs out, @netlify/identity clears the shared
+        // localStorage session. Mirror that here so this tab signs out too instead of
+        // syncing against a dead session. (The `storage` event only fires in OTHER tabs.)
+        const onStorage = (event: StorageEvent) => {
+          if (event.key !== 'gotrue.user') return;
+          if (event.newValue !== null) return;
+          if (!get().user) return;
+          clearLastActiveUserId();
+          const guestBackup = loadGuestBackup() ?? createDefaultSaveData();
+          persistSaveToStorage(guestBackup);
+          useAppStore.setState({ save: guestBackup });
+          set({
+            user: null,
+            cloudRevision: 0,
+            syncStatus: 'guest',
+            lastSyncedAt: null,
+            syncError: null,
+            pendingCount: 0,
+            migrationPrompt: null,
+            profileModalOpen: false,
+          });
+        };
+
         window.addEventListener('online', onOnline);
         window.addEventListener('offline', onOffline);
+        window.addEventListener('storage', onStorage);
         document.addEventListener('visibilitychange', onVisibility);
 
         const unsubAuth = provider.subscribeAuthChanges?.((event) => {
@@ -526,6 +619,7 @@ export const useAccountStore = create<AccountStore>((set, get) => {
         listenersDetach = () => {
           window.removeEventListener('online', onOnline);
           window.removeEventListener('offline', onOffline);
+          window.removeEventListener('storage', onStorage);
           document.removeEventListener('visibilitychange', onVisibility);
           unsubAuth?.();
         };
@@ -536,18 +630,48 @@ export const useAccountStore = create<AccountStore>((set, get) => {
         set({ config });
 
         if (!config.available) {
+          // Backend not deployed/configured on this host — guest gameplay stays available.
+          // A locally-verified Identity session is still restored offline so a temporary
+          // backend outage never signs the player out.
+          if (await applyOfflineSession()) {
+            set({ initialized: true, initializing: false });
+            return;
+          }
           set({ initialized: true, initializing: false, syncStatus: 'guest' });
           return;
         }
 
         if (!isBrowserOnline()) {
+          // Offline at launch: restore the verified local session from cache instead of
+          // dropping to guest. Cloud sync resumes automatically when connectivity returns.
+          if (await applyOfflineSession()) {
+            set({ initialized: true, initializing: false });
+            return;
+          }
           set({ initialized: true, initializing: false });
           return;
         }
 
-        const session = await provider.getSession(GLITCHWORKS_GAME_ID);
+        // Restore the session with a few retries: a transient network failure during
+        // launch must never sign the player out or discard a valid session.
+        let session: SessionPayload | null = null;
+        let lastError: unknown = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            session = await provider.getSession(GLITCHWORKS_GAME_ID);
+            lastError = null;
+            break;
+          } catch (err) {
+            lastError = err;
+            if (!isTransientAuthError(err)) break;
+            if (attempt < 2) {
+              await new Promise((resolve) => window.setTimeout(resolve, 700 * (attempt + 1)));
+            }
+          }
+        }
+        if (lastError) throw lastError;
         if (hadOAuthCode || callbackType) cleanAuthCallbackUrl();
-        if (session.authenticated && session.user) {
+        if (session?.authenticated && session.user) {
           applyAuthenticatedSession(session, false, true);
           if (authSuccess || hadOAuthCode || callbackType === 'oauth') {
             useAppStore.getState().pushToast({
@@ -582,10 +706,20 @@ export const useAccountStore = create<AccountStore>((set, get) => {
             subtitle: message,
           });
         }
-        set({
-          syncStatus: get().user ? (isBrowserOnline() ? 'failed' : 'offline') : 'guest',
-          syncError: message,
-        });
+        if (isTransientAuthError(err)) {
+          // Temporary network/backend failure: keep the verified local session and the
+          // cached account save. Never sign out, never overwrite with a guest save.
+          const restored = await applyOfflineSession().catch(() => false);
+          if (restored) {
+            set({ syncError: message });
+          } else {
+            set({ syncStatus: 'guest', syncError: message });
+          }
+        } else {
+          // Definitive auth failure (e.g. revoked/expired session): sign out cleanly.
+          clearLastActiveUserId();
+          set({ user: null, syncStatus: 'guest', syncError: message });
+        }
       } finally {
         set({ initialized: true, initializing: false });
       }
@@ -634,11 +768,11 @@ export const useAccountStore = create<AccountStore>((set, get) => {
       set({ migrationPrompt: null });
     },
 
-    signUpWithEmail: async ({ displayName, email, password }) => {
+    signUpWithEmail: async ({ displayName, email, password, rememberMe }) => {
       set({ authBusy: true, authNotice: null });
       try {
         const provider = getCloudProvider();
-        const sess = await provider.signUpWithEmail({ displayName, email, password });
+        const sess = await provider.signUpWithEmail({ displayName, email, password, rememberMe });
         if (sess.needsEmailConfirmation) {
           set({ authBusy: false, authNotice: sess.message || 'Check your email to confirm your account.' });
           return { ok: true, needsConfirmation: true, message: sess.message };
@@ -659,11 +793,11 @@ export const useAccountStore = create<AccountStore>((set, get) => {
       }
     },
 
-    signInWithEmail: async ({ email, password }) => {
+    signInWithEmail: async ({ email, password, rememberMe }) => {
       set({ authBusy: true, authNotice: null });
       try {
         const provider = getCloudProvider();
-        const sess = await provider.signInWithEmail({ email, password });
+        const sess = await provider.signInWithEmail({ email, password, rememberMe });
         applyAuthenticatedSession(sess, Boolean(get().user), true);
         set({ authModalOpen: false, authBusy: false });
         soundEngine.playUiSuccess();
@@ -680,11 +814,11 @@ export const useAccountStore = create<AccountStore>((set, get) => {
       }
     },
 
-    continueWithGoogle: async () => {
+    continueWithGoogle: async (input) => {
       set({ authBusy: true, authNotice: null });
       try {
         const provider = getCloudProvider();
-        const res = await provider.startGoogleSignIn();
+        const res = await provider.startGoogleSignIn({ rememberMe: input?.rememberMe });
         if (!res.redirected) {
           const msg = res.message || 'Google sign-in is currently unavailable.';
           set({ authBusy: false, authNotice: msg });
@@ -1221,6 +1355,102 @@ export const useAccountStore = create<AccountStore>((set, get) => {
           subtitle: msg,
         });
         return false;
+      }
+    },
+
+    purchaseAssistanceAuthoritative: async (levelId, product) => {
+      const user = get().user;
+      if (!user) return null;
+      if (!isBrowserOnline()) {
+        useAppStore.getState().pushToast({
+          kind: 'warning',
+          title: 'Offline — assistance purchase paused',
+          subtitle: 'Reconnect to verify your GlitchCoins. Your local progress is untouched.',
+        });
+        return null;
+      }
+      const provider = getCloudProvider();
+      if (!provider.purchaseAssistance) return null;
+
+      // Flush pending earned rewards so the server-side balance reflects recent clears.
+      if (loadPendingSyncQueue(user.id).length > 0) {
+        await get().flushPendingQueue();
+      }
+
+      set({ syncStatus: 'syncing', syncError: null });
+      try {
+        const res = await provider.purchaseAssistance(levelId, product, GLITCHWORKS_GAME_ID);
+        if (!res.ok) {
+          const curSave = useAppStore.getState().save;
+          applyAuthoritativeSaveToApp(
+            { ...curSave, glitchCoins: res.walletBalance },
+            user.id,
+            get().cloudRevision
+          );
+          set({
+            user: { ...user, walletBalance: res.walletBalance },
+            syncStatus: 'synced',
+            lastSyncedAt: Date.now(),
+          });
+          useAppStore.getState().pushToast({
+            kind: 'warning',
+            title:
+              res.code === 'NOT_ELIGIBLE'
+                ? 'Temporal Assistance locked'
+                : 'Not enough GlitchCoins',
+            subtitle:
+              res.code === 'NOT_ELIGIBLE'
+                ? `Genuine attempts required: ${res.attempts ?? 0}/${res.requiredAttempts ?? 5}.`
+                : `Verified account balance: ${res.walletBalance} GC.`,
+          });
+          return {
+            ok: false,
+            alreadyOwned: Boolean(res.alreadyOwned),
+            pricePaid: 0,
+            code: res.code,
+          };
+        }
+
+        const serverSave = res.save
+          ? { ...res.save, glitchCoins: res.walletBalance }
+          : useAppStore.getState().save;
+        const { nextSave, newlyUnlocked } = evaluateAchievements(serverSave);
+        const nextRev = res.revision ?? get().cloudRevision + 1;
+        applyAuthoritativeSaveToApp({ ...nextSave, glitchCoins: res.walletBalance }, user.id, nextRev);
+        set({
+          user: { ...user, walletBalance: res.walletBalance },
+          cloudRevision: nextRev,
+          syncStatus: 'synced',
+          lastSyncedAt: Date.now(),
+        });
+        for (const ach of newlyUnlocked) {
+          get().queueReward({
+            kind: 'achievement',
+            refId: ach.id,
+            idempotencyKey: `ach_${ach.id}`,
+          });
+          useAppStore.getState().pushToast({
+            kind: 'achievement',
+            title: `Achievement: ${ach.name}`,
+            subtitle: `+${ach.coins} GlitchCoins · +${ach.xp} XP`,
+          });
+        }
+        if (newlyUnlocked.length > 0) get().scheduleSaveSync();
+        return {
+          ok: true,
+          alreadyOwned: Boolean(res.alreadyOwned),
+          pricePaid: Number(res.pricePaid ?? 0),
+          code: res.code,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to complete assistance purchase.';
+        set({ syncStatus: isBrowserOnline() ? 'failed' : 'offline', syncError: msg });
+        useAppStore.getState().pushToast({
+          kind: 'warning',
+          title: 'Assistance purchase failed',
+          subtitle: msg,
+        });
+        return null;
       }
     },
 
